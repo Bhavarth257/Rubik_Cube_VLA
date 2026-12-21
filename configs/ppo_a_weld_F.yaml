@@ -1,0 +1,18 @@
+# Phase 2 stage (a): cube held in place, one face, both directions.
+name: a_weld_F
+goals: ["F", "F'"]
+env: {weld: true, lift: 0.015}
+num_envs: 2048
+horizon: 16
+epochs: 4
+minibatches: 4
+gamma: 0.98
+lam: 0.95
+clip: 0.2
+entropy: 0.002
+lr: 0.0005
+target_kl: 0.015
+hidden: [512, 256, 128]
+init_std: 0.6
+minutes: 60
+resume: null

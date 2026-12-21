@@ -1,0 +1,229 @@
+"""Many hand+cube worlds on the GPU (MuJoCo Warp), with the split/snap rules of cube_model.Cube in batched torch."""
+import mujoco
+import mujoco_warp as mjw
+import numpy as np
+import torch
+import warp as wp
+
+from envs.cube_model import FACES, NORMALS, PARKED
+from envs.hand_cube_env import build_model
+from envs.turn_task import MAX_STEPS, TIPS, next_target, observe
+
+
+def quat_to_mat(q):
+    w, x, y, z = q.unbind(-1)
+    return torch.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+                        2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+                        2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], -1).reshape(-1, 3, 3)
+
+
+class WarpCubeEnv:
+    def __init__(self, cfg, n, goals, seed=0, randomize=True, solver_iterations=30, contacts_per_world=48):
+        wp.config.quiet = True
+        wp.init()
+        wp.set_stream(wp.stream_from_torch(torch.cuda.current_stream()))
+        self.cfg, self.c, self.n, self.goals = cfg, cfg["cube"], n, goals.cuda()
+        self.rng = torch.Generator("cuda").manual_seed(seed)
+        self.randomize = randomize
+        mjm = self.mjm = build_model(cfg, visuals=False)
+        mjm.opt.disableflags &= ~int(mujoco.mjtDisableBit.mjDSBL_MIDPHASE)
+        mjm.opt.iterations, mjm.opt.ls_iterations = solver_iterations, 20
+        mjd = mujoco.MjData(mjm)
+        mujoco.mj_forward(mjm, mjd)
+        self.m = mjw.put_model(mjm)
+        self.m.opt.warn_overflow = 0
+        self.d = mjw.put_data(mjm, mjd, nworld=n, nconmax=contacts_per_world, njmax=4 * contacts_per_world + 60)
+
+        def per_world(name):  # give a model field one copy per world and view it from torch
+            t = wp.to_torch(getattr(self.m, name))[:1].repeat(n, *[1] * (wp.to_torch(getattr(self.m, name)).ndim - 1))
+            a = wp.from_torch(t.contiguous(), dtype=getattr(self.m, name).dtype)
+            setattr(self.m, name, a)
+            return wp.to_torch(a)
+
+        self.geom_pos, self.geom_size = per_world("geom_pos"), per_world("geom_size")
+        self.spring, self.friction = per_world("qpos_spring"), per_world("geom_friction")
+        T = lambda name: wp.to_torch(getattr(self.d, name))
+        self.qpos, self.qvel, self.ctrl, self.warm = T("qpos"), T("qvel"), T("ctrl"), T("qacc_warmstart")
+        self.xpos, self.xquat, self.force = T("xpos"), T("xquat"), wp.to_torch(self.d.efc.force)
+        self.nacon = T("nacon")
+        con = self.d.contact
+        self.con = {k: wp.to_torch(getattr(con, k)) for k in ("geom", "pos", "frame", "efc_address", "worldid")}
+
+        cu = lambda x, t=torch.float32: torch.as_tensor(np.asarray(x), dtype=t, device="cuda")
+        self.normals = cu(NORMALS)
+        self.body, self.palm = mjm.body("cube").id, mjm.body("rh_palm").id
+        self.tips = cu([mjm.body(t).id for t in TIPS], torch.long)
+        self.core = mjm.geom("cube_core").id
+        self.slab = cu([mjm.geom(f"slab_{f}").id for f in FACES], torch.long)
+        self.sq = cu([mjm.joint(f"slab_{f}").qposadr[0] for f in FACES], torch.long)
+        self.sv = cu([mjm.joint(f"slab_{f}").dofadr[0] for f in FACES], torch.long)
+        hand = [j for j in range(mjm.njnt) if mjm.joint(j).name.startswith("rh_")]
+        self.hq, self.hv = cu(mjm.jnt_qposadr[hand], torch.long), cu(mjm.jnt_dofadr[hand], torch.long)
+        self.hand_low, self.hand_high = cu(mjm.jnt_range[hand]).T
+        self.low, self.high = cu(mjm.actuator_ctrlrange).T
+        self.neutral = (2 * (0 - self.low) / (self.high - self.low) - 1)[None].repeat(n, 1)
+        self.q0, self.parked = cu(mjd.qpos), cu(PARKED)
+        self.h, self.layer = self.c["edge"] / 2, self.c["edge"] / 6
+        self.dt, self.substeps = cfg["timestep"], round(1 / cfg["control_hz"] / cfg["timestep"])
+
+        z = lambda t: torch.zeros(n, dtype=t, device="cuda")
+        self.active = z(torch.long) - 1
+        self.pushed, self.quiet, self.steps = z(torch.long), z(torch.long), z(torch.long)
+        self.breakaway = z(torch.float32) + self.c["breakaway"]
+        self.goal = torch.zeros(n, 2, dtype=torch.long, device="cuda")
+        self.target = self.neutral.clone()
+        self.reset(torch.ones(n, dtype=torch.bool, device="cuda"))
+
+    def rand(self, *shape):
+        return torch.rand(*shape, device="cuda", generator=self.rng)
+
+    # ---- resets and goals
+    def new_goal(self, mask):
+        k = torch.randint(len(self.goals), (self.n,), device="cuda", generator=self.rng)
+        self.goal = torch.where(mask[:, None], self.goals[k], self.goal)
+        self.steps[mask] = 0
+
+    def reset(self, mask):
+        self.new_goal(mask)
+        w = mask.nonzero()[:, 0]
+        if not len(w):
+            return
+        q = self.q0.repeat(len(w), 1)
+        target = self.neutral[w].clone()
+        if self.randomize:  # start with the fingers partly moved, so that the policy also works mid-solve
+            amount = 0.35 * self.rand(len(w), 1)
+            target[:, 2:] = (target[:, 2:] + amount * (2 * self.rand(len(w), 18) - 1)).clamp(-1, 1)
+            self.breakaway[w] = self.c["breakaway"] * (0.8 + 0.4 * self.rand(len(w)))
+            cube_geoms = torch.cat([self.slab, self.slab.new_tensor([self.core])])
+            self.friction[w[:, None], cube_geoms, 0] = self.c["pad_friction"] * (0.8 + 0.4 * self.rand(len(w), 1))
+        self.qpos[w], self.qvel[w], self.warm[w] = q, 0, 0
+        self.target[w] = target
+        self.ctrl[w] = self.low + (target + 1) / 2 * (self.high - self.low)
+        self._join(mask)
+
+    # ---- the split/snap rules, same as cube_model.Cube
+    def _join(self, mask):
+        w = mask.nonzero()[:, 0]
+        self.geom_pos[w, self.core], self.geom_size[w, self.core] = 0, self.h
+        self.geom_pos[w[:, None], self.slab] = self.parked
+        self.spring[w[:, None], self.sq] = 0
+        self.qpos[w[:, None], self.sq] = 0
+        self.qvel[w[:, None], self.sv] = 0
+        self.active[w], self.pushed[w] = -1, 0
+
+    def _split(self, mask, face):
+        w = mask.nonzero()[:, 0]
+        if not len(w):
+            return
+        self._join(mask)
+        k = face[w]
+        nrm = self.normals[k]
+        self.active[w], self.quiet[w] = k, 0
+        self.geom_pos[w, self.core] = -self.layer * nrm
+        self.geom_size[w, self.core] = torch.where(nrm != 0, 2 * self.layer, self.h)
+        self.geom_pos[w, self.slab[k]] = 2 * self.layer * nrm
+
+    def layer_torque(self):
+        """[world, 6] contact torque of each layer about its face axis."""
+        out = torch.zeros(self.n, 6, device="cuda")
+        nc = min(int(self.nacon[0]), len(self.con["worldid"]))
+        geom, w, adr = self.con["geom"][:nc], self.con["worldid"][:nc].long(), self.con["efc_address"][:nc, 0].long()
+        moving = torch.where(self.active >= 0, self.slab[self.active.clamp(min=0)], -2)[w]
+        on1 = (geom[:, 0] == self.core) | (geom[:, 0] == moving)
+        on2 = (geom[:, 1] == self.core) | (geom[:, 1] == moving)
+        idx = ((on1 | on2) & (adr >= 0)).nonzero()[:, 0]
+        if not len(idx):
+            return out
+        w, adr, moving, on2 = w[idx], adr[idx], moving[idx], on2[idx]
+        f = self.force[w[:, None], adr[:, None] + torch.arange(3, device="cuda")]
+        rot = quat_to_mat(self.xquat[:, self.body])[w]
+        f = torch.einsum("cij,ci->cj", self.con["frame"][idx].reshape(-1, 3, 3), f)
+        f = torch.einsum("ci,cij->cj", f, rot) * torch.where(on2, 1.0, -1.0)[:, None]
+        arm = torch.einsum("ci,cij->cj", self.con["pos"][idx] - self.xpos[w, self.body], rot)
+        about = torch.linalg.cross(arm, f) @ self.normals.T
+        side = torch.where(on2, geom[idx, 1], geom[idx, 0])
+        aligned = self.active[w] < 0
+        on_moving = (side == moving)[:, None] & (torch.arange(6, device="cuda") == self.active[w][:, None])
+        out.index_add_(0, w, about * torch.where(aligned[:, None], arm @ self.normals.T > self.layer, on_moving))
+        return out
+
+    def _rules(self):
+        """One rule update after a physics step. Returns (clockwise quarters, face) of turns completed now."""
+        torque = self.layer_torque()
+        self.torque = torque
+        idle = self.active < 0
+        top, face = torque.abs().max(1)
+        self.pushed = torch.where(idle & (top > self.breakaway), self.pushed + 1, 0)
+        k = self.active.clamp(min=0)
+        row = torch.arange(self.n, device="cuda")
+        q, v = self.qpos[row, self.sq[k]], self.qvel[row, self.sv[k]]
+        quarters = torch.round(q / (torch.pi / 2))
+        self.spring[row[~idle], self.sq[k[~idle]]] = quarters[~idle] * torch.pi / 2
+        near = ((q - quarters * torch.pi / 2).abs() <= np.radians(self.c["snap_deg"])) & (v.abs() <= self.c["snap_speed"])
+        rest = ~idle & near & (quarters == 0)
+        own = torque[row, k].abs()
+        self.quiet = torch.where(rest & (own <= 0.1 * self.breakaway), self.quiet + 1, 0)
+        done = ~idle & near & (quarters != 0)
+        result = torch.where(done, -quarters, 0).long(), torch.where(done, k, -1)
+        self._join(done | (rest & (self.quiet * self.dt > self.c["rejoin_s"])))
+        self._split(idle & (self.pushed * self.dt >= self.c["breakaway_s"] - 1e-9), face)
+        return result
+
+    # ---- environment
+    def angle(self):
+        """Clockwise angle (rad) and speed of the turning layer, 0 if aligned."""
+        row, k = torch.arange(self.n, device="cuda"), self.active.clamp(min=0)
+        on = (self.active >= 0).float()
+        return -self.qpos[row, self.sq[k]] * on, -self.qvel[row, self.sv[k]] * on
+
+    def observe(self):
+        mjw.kinematics(self.m, self.d)
+        angle, speed = self.angle()
+        return observe(self.qpos[:, self.hq], self.qvel[:, self.hv], self.xpos[:, self.body],
+                       quat_to_mat(self.xquat[:, self.body]), self.xpos[:, self.palm], self.xpos[:, self.tips],
+                       self.active, angle, speed, self.goal, self.target)
+
+    def simulate(self, target):
+        """One control step with absolute normalised targets. Returns turned quarters per face [world, 6]."""
+        self.target = target
+        self.ctrl[:] = self.low + (target + 1) / 2 * (self.high - self.low)
+        turned = torch.zeros(self.n, 7, dtype=torch.long, device="cuda")
+        self.push = torch.zeros(self.n, 6, device="cuda")
+        for _ in range(self.substeps):
+            mjw.step(self.m, self.d)
+            quarters, face = self._rules()
+            turned.scatter_add_(1, face[:, None] % 7, quarters[:, None])
+            self.push += self.torque / self.substeps
+        return turned[:, :6]
+
+    def step(self, action):
+        row = torch.arange(self.n, device="cuda")
+        face, sign = self.goal[:, 0], self.goal[:, 1]
+        before = torch.where(self.active == face, sign * self.angle()[0], 0.0)
+        turned = self.simulate(next_target(self.target, action))
+        self.steps += 1
+        self.solved = turned[row, face] == sign
+        others = turned.abs().sum(1) - turned[row, face].abs()
+        wrong = ((turned[row, face] != 0) & ~self.solved) | (others > 0)
+        success = self.solved & ~wrong
+        after = torch.where(self.active == face, sign * self.angle()[0], 0.0)
+        after = torch.where(success, torch.pi / 2, after)
+        off_angle = torch.where((self.active >= 0) & (self.active != face), self.angle()[0].abs(), 0.0)
+        dropped = torch.zeros_like(success) if self.c["weld"] else (
+            self.xpos[:, self.body, 2] < self.xpos[:, self.palm, 2] - 0.01)
+        bad = ~torch.isfinite(self.qpos).all(1) | ~torch.isfinite(self.qvel).all(1)
+        push = (-sign * self.push[row, face] / self.c["breakaway"]).clamp(-1, 1)  # clockwise = negative torque
+        v = self.qvel[:, self.hv].clamp(-20, 20)
+        reward = (4 * (after - before) / (torch.pi / 2) + 5 * success - 3 * (wrong | dropped) + 0.04 * push
+                  - 0.1 * off_angle - 0.002 * action.clamp(-1, 1).square().sum(1) - 0.0002 * v.square().sum(1) - 0.01)
+        reward = torch.where(bad, -3.0, reward)
+        terminal = success | wrong | dropped | bad
+        timeout = ~terminal & (self.steps >= MAX_STEPS)
+        info = {"success": success, "wrong": wrong, "dropped": dropped, "bad": bad, "timeout": timeout,
+                "goal": self.goal.clone(), "steps": self.steps.clone()}
+        # After a success usually keep going from this hand pose with a new goal, as in a real solve.
+        full = (terminal & ~success) | timeout | (success & (self.rand(self.n) < 0.3))
+        self.last_obs = self.observe() if timeout.any() else None
+        self.new_goal(success & ~full)
+        self.reset(full)
+        return self.observe(), reward, terminal, timeout, info

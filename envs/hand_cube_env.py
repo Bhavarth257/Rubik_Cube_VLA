@@ -27,7 +27,7 @@ def look_at(eye, target, up=(0, 0, 1)):
     return [*x, *np.cross(z, x)]
 
 
-def build_model(cfg):
+def build_model(cfg, visuals=True):
     spec = mujoco.MjSpec.from_file(str(HAND))
     spec.option.timestep = cfg["timestep"]
     spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
@@ -58,6 +58,10 @@ def build_model(cfg):
                      fovy=38)
     eye = center + np.array([0.16, -0.19, 0.15])
     world.add_camera(name="side", pos=eye, xyaxes=look_at(eye, center), fovy=38)
+    if not visuals:  # GPU training: drop every shape that cannot collide
+        for g in list(spec.geoms):
+            if g.classname.name.endswith("visual") or (g.contype == 0 and g.conaffinity == 0):
+                spec.delete(g)
     return spec.compile()
 
 
