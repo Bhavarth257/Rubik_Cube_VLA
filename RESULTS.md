@@ -24,9 +24,19 @@ Measured rows: 2 cameras at 224x224, 24-dim state, 20-dim action, bf16 autocast,
 | SmolVLA | action expert (100M trainable), batch 1, chunk 16 | 1.8 GB | 115 ms | same | measured |
 | SmolVLA | action expert, batch 8, chunk 50 | 2.6 GB | 625 ms | same | measured |
 | SmolVLA | full model, batch 1 and 4, chunk 50 | out of memory on 4 GB | - | same | measured |
-| pi0 / pi0-FAST (3.5B / 2.9B) | LoRA | > 22.5 GB | - | > 8 GB / - | documented (openpi) |
+| pi0 (3.2B used), 4-bit nf4 | LoRA r=16 on VLM and action expert, batch 1, chunk 16 | 2.9 GB | 1134 ms | 2.9 GB / 471 ms per chunk | measured |
+| pi0-FAST (2.9B), 4-bit nf4 | LoRA r=16, batch 1, 256 action tokens | 3.3 GB | 1166 ms | 2.5 GB / 4.8 s per chunk | measured |
+| pi0 / pi0-FAST, standard precision | LoRA | > 22.5 GB | - | > 8 GB / - | documented (openpi) |
 | OpenVLA-OFT (7.5B) | LoRA, bf16 | 27 GB and up | - | 16-18 GB / - | documented |
 | GR00T N1.7 (3.1B) | projector + action head | 40 GB minimum | - | 16 GB / - | documented |
+
+pi0 rows: `scripts/phase0/vram_test_pi0_4bit.py`, peak reserved memory, random weights, gradient checkpointing on for
+training. They show that the models fit and how fast they run, NOT that a 4-bit model learns the task. The action
+expert gets LoRA rather than full training as PLAN.md asks. 256 tokens is LeRobot's maximum for pi0-FAST, so its
+latency is a worst case; the real token count for 20-dim actions is not known yet. Stock LeRobot does not run with
+4-bit weights: its dtype checks need patching (done in memory by the script).
+
+At batch 1, one pass over the 180k depth-1 frames would take ~57 h for pi0 or pi0-FAST on this laptop.
 
 ### Integration
 | Model | 20-dim action, 24-dim state | LeRobot can train it | Extra work |
