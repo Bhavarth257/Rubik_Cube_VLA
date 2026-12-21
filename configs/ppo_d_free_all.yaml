@@ -17,3 +17,4 @@ hidden: [512, 256, 128]
 init_std: 0.8
 minutes: 120
 resume: null
+adopt: 0.5  # share of worlds where the goal becomes the face a finger started to turn

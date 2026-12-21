@@ -30,7 +30,9 @@ out = ROOT / "runs/phase2" / f"{cfg['name']}_s{a.seed}"
 out.mkdir(parents=True, exist_ok=True)
 
 torch.manual_seed(a.seed)
-env = WarpCubeEnv(env_cfg, cfg["num_envs"], parse_goals(cfg["goals"]), seed=a.seed)
+env = WarpCubeEnv(env_cfg, cfg["num_envs"], parse_goals(cfg["goals"]), seed=a.seed,
+                  adopt=cfg.get("adopt", 0.0))
+fair = ~env.adopts  # success rates count only worlds whose goal is never changed
 net = ActorCritic(cfg["hidden"], cfg["init_std"]).cuda()
 if cfg["resume"]:
     net.load_state_dict(torch.load(ROOT / cfg["resume"], weights_only=True)["model"])
@@ -64,9 +66,9 @@ while time.time() - start < 60 * cfg["minutes"]:
                 rew = rew + cfg["gamma"] * net.value(env.last_obs) * timeout
             R[t], D[t] = rew, (terminal | timeout).float()
             for k in counts:
-                counts[k] += info[k].sum()
-            g, ended = 2 * info["goal"][:, 0] + (info["goal"][:, 1] < 0), (terminal | timeout).float()
-            per_goal.index_add_(0, g, torch.stack([info["success"].float(), ended], 1))
+                counts[k] += (info[k] & fair).sum()
+            g, ended = 2 * info["goal"][:, 0] + (info["goal"][:, 1] < 0), ((terminal | timeout) & fair).float()
+            per_goal.index_add_(0, g, torch.stack([(info["success"] & fair).float(), ended], 1))
         adv, last, nxt = torch.zeros_like(R), 0, net.value(obs)
         for t in reversed(range(T)):
             delta = R[t] + cfg["gamma"] * nxt * (1 - D[t]) - V[t]

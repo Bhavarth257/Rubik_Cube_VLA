@@ -18,13 +18,17 @@ def quat_to_mat(q):
 
 
 class WarpCubeEnv:
-    def __init__(self, cfg, n, goals, seed=0, randomize=True, solver_iterations=30, contacts_per_world=48):
+    def __init__(self, cfg, n, goals, seed=0, randomize=True, adopt=0.0, solver_iterations=30, contacts_per_world=48):
         wp.config.quiet = True
         wp.init()
         wp.set_stream(wp.stream_from_torch(torch.cuda.current_stream()))
         self.cfg, self.c, self.n, self.goals = cfg, cfg["cube"], n, goals.cuda()
         self.rng = torch.Generator("cuda").manual_seed(seed)
         self.randomize = randomize
+        # In this share of worlds the goal becomes whichever face a finger has started to turn (training aid only).
+        self.adopts = torch.arange(n, device="cuda") < adopt * n
+        self.allowed = torch.zeros(6, 3, dtype=torch.bool, device="cuda")
+        self.allowed[self.goals[:, 0], self.goals[:, 1]] = True  # index -1 is the last column
         mjm = self.mjm = build_model(cfg, visuals=False)
         mjm.opt.disableflags &= ~int(mujoco.mjtDisableBit.mjDSBL_MIDPHASE)
         mjm.opt.iterations, mjm.opt.ls_iterations = solver_iterations, 20
@@ -230,14 +234,20 @@ class WarpCubeEnv:
         hint = (new_push - self.best_push) + reached
         self.best_push, self.best_reach = new_push, torch.where(first, dist, torch.minimum(self.best_reach, dist))
         v = self.qvel[:, self.hv].clamp(-20, 20)
-        reward = (4 * (after - before) / (torch.pi / 2) + 5 * success - 0.3 * wrong - 3 * dropped + hint
-                  - 0.1 * off_angle - 0.0005 * action.clamp(-1, 1).square().sum(1) - 0.0001 * v.square().sum(1) - 0.01)
+        reward = (6 * (after - before) / (torch.pi / 2) + 8 * success - 0.1 * wrong - 3 * dropped + hint
+                  - 0.1 * off_angle - 0.0002 * action.clamp(-1, 1).square().sum(1) - 0.00001 * v.square().sum(1) - 0.005)
         reward = torch.where(bad, -3.0, reward)
         terminal = success | wrong | dropped | bad
         timeout = ~terminal & (self.steps >= MAX_STEPS)
         info = {"success": success, "wrong": wrong, "dropped": dropped, "bad": bad, "timeout": timeout,
                 "goal": self.goal.clone(), "steps": self.steps.clone()}
         # After a success usually keep going from this hand pose with a new goal, as in a real solve.
+        angle, way = self.angle()[0], torch.sign(self.angle()[0]).long()
+        k = self.active.clamp(min=0)
+        switch = (self.adopts & ~terminal & ~timeout & (self.active >= 0) & (angle.abs() > 0.1)
+                  & ((k != face) | (way != sign)) & self.allowed[k, way])
+        self.goal = torch.where(switch[:, None], torch.stack([k, way], 1), self.goal)
+        self.best_push[switch], self.best_reach[switch] = 1, 0
         full = (terminal & ~success) | timeout | (success & (self.rand(self.n) < 0.3))
         self.last_obs = self.observe() if timeout.any() else None
         self.new_goal(success & ~full)
