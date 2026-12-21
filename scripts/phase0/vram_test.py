@@ -18,7 +18,11 @@ p.add_argument("--mode", choices=["lora", "expert", "full", "infer"], required=T
 p.add_argument("--chunk", type=int, default=16)
 p.add_argument("--batch", type=int, default=1)
 p.add_argument("--steps", type=int, default=8)
+p.add_argument("--precision", choices=["fp32", "fp16", "bf16"], default="bf16")
+p.add_argument("--tf32", action="store_true", help="faster, slightly less exact fp32 matrix multiplies")
 a = p.parse_args()
+DTYPE = {"fp32": torch.float32, "fp16": torch.float16, "bf16": torch.bfloat16}[a.precision]
+torch.backends.cuda.matmul.allow_tf32 = a.tf32
 
 cfg = make_policy_config(
     "smolvla", chunk_size=a.chunk, n_action_steps=a.chunk, load_vlm_weights=False, device="cuda",
@@ -38,7 +42,9 @@ if a.mode == "lora":
 # The pretrained VLM is stored in bf16, the expert and heads in fp32.
 for n, q in policy.named_parameters():
     if ".vlm." in n and not q.requires_grad:
-        q.data = q.data.to(torch.bfloat16)
+        q.data = q.data.to(DTYPE)
+    elif a.precision == "fp16" and q.requires_grad:
+        q.data = q.data.float()  # fp16 loss scaling needs fp32 trainable weights; LeRobot keeps some in bf16
 policy.to("cuda")
 
 B = a.batch
@@ -49,7 +55,7 @@ batch = {
     "observation.language.tokens": torch.randint(0, 1000, (B, 8), device="cuda"),
     "observation.language.attention_mask": torch.ones(B, 8, dtype=torch.bool, device="cuda"),
 }
-out = {"mode": a.mode, "chunk": a.chunk, "batch": B,
+out = {"mode": a.mode, "precision": a.precision, "tf32": a.tf32, "chunk": a.chunk, "batch": B,
        "params_M": round(sum(q.numel() for q in policy.parameters()) / 1e6, 1),
        "trainable_M": round(sum(q.numel() for q in policy.parameters() if q.requires_grad) / 1e6, 2)}
 times = []
@@ -58,7 +64,7 @@ try:
         policy.eval()
         for _ in range(a.steps):
             t = time.perf_counter()
-            with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
+            with torch.no_grad(), torch.autocast("cuda", DTYPE, enabled=a.precision != "fp32"):
                 act = policy.predict_action_chunk(dict(batch))
             torch.cuda.synchronize()
             times.append(time.perf_counter() - t)
@@ -67,12 +73,14 @@ try:
         batch["action"] = torch.randn(B, a.chunk, ACTION, device="cuda")
         opt = torch.optim.AdamW([q for q in policy.parameters() if q.requires_grad], lr=1e-4)
         policy.train()
+        scaler = torch.amp.GradScaler("cuda", enabled=a.precision == "fp16")
         for _ in range(a.steps):
             t = time.perf_counter()
-            with torch.autocast("cuda", torch.bfloat16):
+            with torch.autocast("cuda", DTYPE, enabled=a.precision != "fp32"):
                 loss, _ = policy.forward(dict(batch))
-            loss.backward()
-            opt.step()
+            scaler.scale(loss).backward()
+            scaler.step(opt)
+            scaler.update()
             opt.zero_grad()
             torch.cuda.synchronize()
             times.append(time.perf_counter() - t)
