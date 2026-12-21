@@ -1,0 +1,57 @@
+# Results
+
+## Phase 0: environment and feasibility (2026-12-21)
+
+Machine: RTX 3050 Laptop (4 GB), i5-12500H (16 threads), 15 GB RAM. PLAN.md assumed a 24 GB GPU.
+
+Reproduce: `scripts/setup_env.sh`, then the scripts in `scripts/phase0/`.
+
+### Simulator
+| Check | Result |
+|---|---|
+| Headless EGL render, Shadow Hand, 224x224 | works, 513 frames/s |
+| Physics, menagerie demo scene (hand + one loose object), 1 CPU thread, 2 ms step | 46k steps/s |
+| Shadow Hand | 24 joints, 20 position actuators (matches PLAN.md) |
+| MJX | not installed or tested yet; MuJoCo Warp is installed but not benchmarked (Phase 1) |
+
+### Gate 0 table
+Measured rows: 2 cameras at 224x224, 24-dim state, 20-dim action, bf16 autocast, random weights, no gradient checkpointing.
+"Documented" rows are the projects' own requirements, NOT measured here.
+
+| Model | Setup | Peak train VRAM | Step time | Inference VRAM / latency | Source |
+|---|---|---|---|---|---|
+| SmolVLA (450M) | LoRA r=16, batch 1, chunk 16 / 50 | 1.1 / 1.1 GB | 97 / 97 ms | 1.0 GB / 167 ms per chunk | measured |
+| SmolVLA | action expert (100M trainable), batch 1, chunk 16 | 1.8 GB | 115 ms | same | measured |
+| SmolVLA | action expert, batch 8, chunk 50 | 2.6 GB | 625 ms | same | measured |
+| SmolVLA | full model, batch 1 and 4, chunk 50 | out of memory on 4 GB | - | same | measured |
+| pi0 / pi0-FAST (3.5B / 2.9B) | LoRA | > 22.5 GB | - | > 8 GB / - | documented (openpi) |
+| OpenVLA-OFT (7.5B) | LoRA, bf16 | 27 GB and up | - | 16-18 GB / - | documented |
+| GR00T N1.7 (3.1B) | projector + action head | 40 GB minimum | - | 16 GB / - | documented |
+
+### Integration
+| Model | 20-dim action, 24-dim state | LeRobot can train it | Extra work |
+|---|---|---|---|
+| SmolVLA | yes, padded to 32 | yes | none |
+| pi0, pi0-FAST | yes, padded to 32 | yes, also openpi | gated tokenizer google/paligemma-3b-pt-224 (manual approval); FAST token length for 20 dims not checked yet |
+| GR00T N1.7 | yes, padded to 132 | yes, `groot` policy | gated backbone nvidia/Cosmos-Reason2-2B |
+| OpenVLA-OFT | edit `prismatic/vla/constants.py` | no | RLDS dataset conversion; separate env (torch 2.2); training script has no 4-bit option |
+
+### SmolVLA budget on this laptop
+Assumes 3 s (60 frames) per face turn, 5 epochs, action expert at 78 ms per sample. Excludes data loading.
+
+| Data | Frames | Time |
+|---|---|---|
+| Depth 1 only (3k episodes) | 180k | ~20 h |
+| All depths in PLAN.md | ~4.0M | ~18 days |
+
+### Findings that affect the plan
+1. **`kociemba` length is not distance to solved.** 200 scrambles per depth; share of solutions longer than the
+   scramble: 0% (depth 1), 4% (3), 22% (5), 50% (10), 64% (20). Worst depth-3 case: 11 moves.
+2. **Three visible faces identify the state at shallow depth.** Ambiguous states: 0% up to 3 moves, 1.1% at 4,
+   1.6% at 5. This assumes a perfect view of three faces with no finger occlusion.
+
+### Versions
+mujoco 4.2.0, mujoco-warp 4.2.0, warp-lang 1.20.1, torch 2.11.0+cu130, lerobot 0.7.1, transformers 5.22.2,
+peft 0.22.0, bitsandbytes 0.51.0, gymnasium 1.4.0, kociemba 1.2.1, numpy 2.5.5, Python 3.12.
+
+Read at commits: openpi 215abfb, Isaac-GR00T 83485ee, openvla-oft e4287e9, lerobot 7b8becc, mujoco_menagerie c78175e.

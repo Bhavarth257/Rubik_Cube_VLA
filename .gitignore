@@ -1,0 +1,8 @@
+.venv/
+runs/
+datasets/
+third_party/
+__pycache__/
+*.pyc
+MUJOCO_LOG.TXT
+wandb/
