@@ -40,6 +40,7 @@ T, N, lr = cfg["horizon"], cfg["num_envs"], cfg["lr"]
 O, A = torch.zeros(T, N, N_OBS, device="cuda"), torch.zeros(T, N, N_ACT, device="cuda")
 LP, R, V, D = (torch.zeros(T, N, device="cuda") for _ in range(4))
 obs, start, it, best = env.observe(), time.time(), 0, -1.0
+per_goal = torch.zeros(12, 2, device="cuda")  # decayed [successes, attempts] per quarter turn
 stats = {k: 0 for k in ("success", "wrong", "dropped", "bad", "timeout")}
 window, log = [], open(out / "log.jsonl", "w")
 
@@ -64,6 +65,8 @@ while time.time() - start < 60 * cfg["minutes"]:
             R[t], D[t] = rew, (terminal | timeout).float()
             for k in counts:
                 counts[k] += info[k].sum()
+            g, ended = 2 * info["goal"][:, 0] + (info["goal"][:, 1] < 0), (terminal | timeout).float()
+            per_goal.index_add_(0, g, torch.stack([info["success"].float(), ended], 1))
         adv, last, nxt = torch.zeros_like(R), 0, net.value(obs)
         for t in reversed(range(T)):
             delta = R[t] + cfg["gamma"] * nxt * (1 - D[t]) - V[t]
@@ -106,6 +109,9 @@ while time.time() - start < 60 * cfg["minutes"]:
             best = rate["success"]
             save("best.pt")
     if it % 10 == 0:
+        names = [f + d for f in "URFDLB" for d in ("", "'")]
+        row["per_goal"] = {n: round(float(k / c), 2) for n, (k, c) in zip(names, per_goal) if c > 0}
+        per_goal.zero_()
         print(json.dumps(row), flush=True)
 save("latest.pt")
 print("done, best training success", round(best, 3))

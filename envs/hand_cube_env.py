@@ -112,7 +112,7 @@ class HandCubeEnv(gym.Env):
         if self.cfg["cube"]["weld"]:
             return False
         palm = self.data.body("rh_palm").xpos
-        return bool(self.data.body("cube").xpos[2] < palm[2] - 0.03)
+        return bool(self.data.body("cube").xpos[2] < palm[2] - 0.01)
 
     def step(self, action):
         self.data.ctrl[:] = self.ctrl(action)

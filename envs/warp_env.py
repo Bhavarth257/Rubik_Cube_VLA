@@ -70,6 +70,7 @@ class WarpCubeEnv:
         self.active = z(torch.long) - 1
         self.pushed, self.quiet, self.steps = z(torch.long), z(torch.long), z(torch.long)
         self.breakaway = z(torch.float32) + self.c["breakaway"]
+        self.best_push, self.best_reach = z(torch.float32), z(torch.float32) + 1
         self.goal = torch.zeros(n, 2, dtype=torch.long, device="cuda")
         self.target = self.neutral.clone()
         self.reset(torch.ones(n, dtype=torch.bool, device="cuda"))
@@ -82,6 +83,7 @@ class WarpCubeEnv:
         k = torch.randint(len(self.goals), (self.n,), device="cuda", generator=self.rng)
         self.goal = torch.where(mask[:, None], self.goals[k], self.goal)
         self.steps[mask] = 0
+        self.best_push[mask], self.best_reach[mask] = 0, 1.0
 
     def reset(self, mask):
         self.new_goal(mask)
@@ -176,6 +178,14 @@ class WarpCubeEnv:
         on = (self.active >= 0).float()
         return -self.qpos[row, self.sq[k]] * on, -self.qvel[row, self.sv[k]] * on
 
+    def reach(self):
+        """Distance (m) from the nearest fingertip to the surface of the goal layer."""
+        local = torch.einsum("bti,bij->btj", self.xpos[:, self.tips] - self.xpos[:, self.body][:, None],
+                             quat_to_mat(self.xquat[:, self.body]))
+        n = self.normals[self.goal[:, 0]][:, None]
+        half = torch.where(n != 0, self.layer, self.h)
+        return ((local - 2 * self.layer * n).abs() - half).clamp(min=0).norm(dim=2).min(1)[0]
+
     def observe(self):
         mjw.kinematics(self.m, self.d)
         angle, speed = self.angle()
@@ -213,9 +223,15 @@ class WarpCubeEnv:
             self.xpos[:, self.body, 2] < self.xpos[:, self.palm, 2] - 0.01)
         bad = ~torch.isfinite(self.qpos).all(1) | ~torch.isfinite(self.qvel).all(1)
         push = (-sign * self.push[row, face] / self.c["breakaway"]).clamp(-1, 1)  # clockwise = negative torque
+        # One-time credit for getting closer and pushing harder than before in this attempt: cannot be farmed.
+        new_push, dist = torch.maximum(self.best_push, push), self.reach()
+        first = self.steps == 1
+        reached = torch.where(first, 0.0, (self.best_reach - dist).clamp(min=0) / 0.05)
+        hint = (new_push - self.best_push) + reached
+        self.best_push, self.best_reach = new_push, torch.where(first, dist, torch.minimum(self.best_reach, dist))
         v = self.qvel[:, self.hv].clamp(-20, 20)
-        reward = (4 * (after - before) / (torch.pi / 2) + 5 * success - 3 * (wrong | dropped) + 0.04 * push
-                  - 0.1 * off_angle - 0.002 * action.clamp(-1, 1).square().sum(1) - 0.0002 * v.square().sum(1) - 0.01)
+        reward = (4 * (after - before) / (torch.pi / 2) + 5 * success - 0.3 * wrong - 3 * dropped + hint
+                  - 0.1 * off_angle - 0.0005 * action.clamp(-1, 1).square().sum(1) - 0.0001 * v.square().sum(1) - 0.01)
         reward = torch.where(bad, -3.0, reward)
         terminal = success | wrong | dropped | bad
         timeout = ~terminal & (self.steps >= MAX_STEPS)
