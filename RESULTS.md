@@ -38,6 +38,11 @@ latency is a worst case; the real token count for 20-dim actions is not known ye
 
 At batch 1, one pass over the 180k depth-1 frames would take ~57 h for pi0 or pi0-FAST on this laptop.
 
+Precision (SmolVLA action expert, batch 4, chunk 16): fp32 772 ms / 2.8 GB, fp32 with TF32 573 ms / 2.8 GB,
+fp16 330 ms / 2.9 GB, **bf16 302 ms / 1.9 GB** (used everywhere). pi0 on 4 GB: int8 weights run out of memory, so does
+LoRA without gradient checkpointing; LoRA at batch 2 fits (3.1 GB, 1975 ms = 988 ms per sample). pi0-FAST at batch 2
+runs out of memory. Speed of int8 against nf4 was not measured (the smaller test model does not run in LeRobot).
+
 ### Integration
 | Model | 20-dim action, 24-dim state | LeRobot can train it | Extra work |
 |---|---|---|---|
@@ -65,3 +70,32 @@ mujoco 4.2.0, mujoco-warp 4.2.0, warp-lang 1.20.1, torch 2.11.0+cu130, lerobot 0
 peft 0.22.0, bitsandbytes 0.51.0, gymnasium 1.4.0, kociemba 1.2.1, numpy 2.5.5, Python 3.12.
 
 Read at commits: openpi 215abfb, Isaac-GR00T 83485ee, openvla-oft e4287e9, lerobot 7b8becc, mujoco_menagerie c78175e.
+
+## Phase 1: environment (2026-12-21)
+
+Run: `scripts/view.py` (live window), `scripts/record_replay.py`, `scripts/benchmark.py cpu|warp`, `pytest`.
+If ROS is sourced in the shell, `unset PYTHONPATH` first.
+
+- **Cube:** free body, 57 mm, 90 g. Differs from PLAN.md section 4: instead of six overlapping slabs with five locked,
+  the cube is one box that splits into "turning layer + rest" when contact torque on a layer stays above the breakaway
+  limit (0.03 Nm for 10 ms). Overlapping slabs would block a finger pushing the edge of a neighbouring layer.
+  The physical constants in `configs/env.yaml` are estimates, not measurements of a real cube.
+- **Distance to solved:** exact up to 6 quarter turns, kociemba beyond that (not shortest).
+- **Hand:** fixed, palm up, wrist held still (assumption, config flags).
+- **Tests:** 50 pass (18 moves and inverses, scramble + solve, physical turns match the logic, sticker positions,
+  light and firm pushes, stability under random actions).
+
+### Gate 1
+| Item | Result |
+|---|---|
+| Open-loop finger turn, free cube | F turned 90 degrees in ~0.7 s by the little finger; no motor, 0.2 mm overlap, not dropped |
+| How it was found | cross-entropy search (70 s), not hand-written; it replays one motion from one start pose |
+| Camera frames at 224x224 | all six colours readable |
+| CPU, full environment, 12 processes | 2,741 control steps/s |
+| GPU (MuJoCo Warp), raw physics without the split rule, 4096 worlds | 6,887 control steps/s, 1.2 GB; first start compiles for ~200 s |
+| MJX | not benchmarked: Warp ships with MuJoCo and avoids a multi-GB JAX install |
+
+The live window was open during the benchmarks, so both numbers are slightly low.
+
+Bugs found and fixed: hand was upside down at first (cube on the back of the hand); parked collision boxes hit the floor
+when the cube tipped over. Both now have tests.

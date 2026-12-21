@@ -179,6 +179,7 @@ class Cube:
         self.slab_sticker = [np.array([model.geom(f"slab_{f}_{i}").id for i in np.flatnonzero(IN_LAYER[k])])
                              for k, f in enumerate(FACES)]
         model.geom_sameframe[[self.core, *self.slab]] = 0  # else MuJoCo ignores run-time geom_pos
+        self._wrench = np.zeros(6)
         self.reset(None)
 
     def reset(self, data, state=SOLVED):
@@ -222,23 +223,29 @@ class Cube:
 
     def layer_torque(self, data):
         """Contact torque on each of the six layers about its own face axis (Nm)."""
-        geoms = [self.core] if self.active is None else [self.core, self.slab[self.active]]
         out = np.zeros(6)
         if data.ncon == 0:
             return out
         con = data.contact
-        pairs, center, rot = con.geom, data.xpos[self.body], data.xmat[self.body].reshape(3, 3)
-        f = np.zeros(6)
-        for c in np.flatnonzero(np.isin(pairs, geoms).any(1) & (con.efc_address >= 0)):
-            mujoco.mj_contactForce(self.m, data, c, f)
-            on_second = pairs[c, 1] in geoms
-            force = rot.T @ (con.frame[c].reshape(3, 3).T @ f[:3]) * (1 if on_second else -1)
-            arm = rot.T @ (con.pos[c] - center)
-            torque = np.cross(arm, force)
-            if self.active is not None and pairs[c, int(on_second)] == self.slab[self.active]:
-                out[self.active] += torque @ NORMALS[self.active]
-            elif self.active is None:
-                out += (NORMALS @ arm > self.layer) * (NORMALS @ torque)
+        pairs, moving = con.geom, -1 if self.active is None else self.slab[self.active]
+        first, second = pairs[:, 0], pairs[:, 1]
+        idx = np.flatnonzero((first == self.core) | (second == self.core) | (first == moving) | (second == moving))
+        if idx.size == 0:
+            return out
+        force = np.zeros((idx.size, 3))
+        for row, c in enumerate(idx):
+            mujoco.mj_contactForce(self.m, data, c, self._wrench)  # zero for inactive contacts
+            force[row] = self._wrench[:3]
+        on_second = (second[idx] == self.core) | (second[idx] == moving)
+        rot = data.xmat[self.body].reshape(3, 3)
+        force = np.einsum("cij,ci->cj", con.frame[idx].reshape(-1, 3, 3), force) @ rot
+        force[~on_second] *= -1
+        arm = (con.pos[idx] - data.xpos[self.body]) @ rot
+        a, f = arm.T, force.T
+        torque = np.stack([a[1] * f[2] - a[2] * f[1], a[2] * f[0] - a[0] * f[2], a[0] * f[1] - a[1] * f[0]], 1)
+        if self.active is None:
+            return ((arm @ NORMALS.T > self.layer) * (torque @ NORMALS.T)).sum(0)
+        out[self.active] = (torque[np.where(on_second, second[idx], first[idx]) == moving] @ NORMALS[self.active]).sum()
         return out
 
     def update(self, data):

@@ -1,4 +1,4 @@
-"""Live MuJoCo window. Default: the hand holds the cube, small finger motions, and the faces turn one after another.
+"""Live MuJoCo window. Default: the fingers turn a face of a free cube, on repeat.
 
 In the window: left-drag rotates, right-drag pans, scroll zooms, space pauses, Backspace resets.
 Double-click the cube, then Ctrl + right-drag to pull on it.
@@ -17,9 +17,9 @@ from envs.cube_model import FACES
 from envs.hand_cube_env import HandCubeEnv, load_config
 
 p = argparse.ArgumentParser()
-p.add_argument("--demo", choices=["turns", "replay", "still"], default="turns",
-               help="turns: a motor turns the faces, not the fingers; replay: a saved finger trajectory")
-p.add_argument("--file", default="runs/phase1/finger_turn.npz")
+p.add_argument("--demo", choices=["turns", "replay", "still"], default="replay",
+               help="replay: a saved finger motion turns a face; turns: joint test, a motor turns every face")
+p.add_argument("--file", default="assets/finger_turn.npz")
 p.add_argument("--scramble", default="")
 p.add_argument("--seconds", type=float, default=0, help="close after this long (0: until the window is closed)")
 a = p.parse_args()
@@ -63,7 +63,6 @@ with mujoco.viewer.launch_passive(m, d, key_callback=key, show_left_ui=False, sh
                     reset()
                 step = 0
             if a.demo == "replay":
-                ctrl = env.ctrl(saved["actions"][min(step // env.substeps, len(saved["actions"]) - 1)])
                 if step > env.substeps * (len(saved["actions"]) + 20):
                     with v.lock():
                         reset()
@@ -74,6 +73,8 @@ with mujoco.viewer.launch_passive(m, d, key_callback=key, show_left_ui=False, sh
                 ctrl[:2] = 0
             with v.lock():
                 for _ in range(8):
+                    if a.demo == "replay":  # same control timing as env.step, so the motion repeats exactly
+                        ctrl = env.ctrl(saved["actions"][min(step // env.substeps, len(saved["actions"]) - 1)])
                     d.ctrl[:], d.qfrc_applied[:] = ctrl, 0
                     if a.demo == "turns" and d.time > 1.5:
                         if cube.active is None and d.time > rest:

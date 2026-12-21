@@ -11,7 +11,7 @@ from envs.cube_model import FACES, SOLVED, Cube, add_cube, apply_moves, scramble
 ROOT = Path(__file__).resolve().parents[1]
 HAND = ROOT / "third_party/mujoco_menagerie/shadow_hand/right_hand.xml"
 CAMERAS = ("top", "side")
-PALM = np.array([0.310, -0.004, 0.0])  # a point under the cube, in the hand frame
+PALM = np.array([0.317, -0.002, 0.0])  # a point under the cube, in the hand frame
 
 
 def load_config(path=ROOT / "configs/env.yaml"):
@@ -41,7 +41,7 @@ def build_model(cfg):
     forearm.pos = [0, 0, height]
     tilt = np.radians(cfg["hand"]["tilt_deg"])
     quat = np.zeros(4)
-    mujoco.mju_mulQuat(quat, np.array([np.cos(tilt / 2), 0, -np.sin(tilt / 2), 0]), np.array([0.5**0.5, 0, 0.5**0.5, 0]))
+    mujoco.mju_mulQuat(quat, np.array([np.cos(tilt / 2), 0, -np.sin(tilt / 2), 0]), np.array([0, 0.5**0.5, 0, 0.5**0.5]))  # menagerie pose: palm up
     forearm.quat = quat
 
     world = spec.worldbody
@@ -51,7 +51,7 @@ def build_model(cfg):
                     diffuse=[0.35] * 3, castshadow=True)
     rot = np.zeros(9)
     mujoco.mju_quat2Mat(rot, np.array([np.cos(tilt / 2), 0, -np.sin(tilt / 2), 0]))
-    center = rot.reshape(3, 3) @ (PALM + [0, 0, cfg["cube"]["edge"] / 2 - 0.002 + cfg["cube"]["lift"]]) + [0, 0, height]
+    center = rot.reshape(3, 3) @ (PALM + [0, 0, 0.019 + cfg["cube"]["edge"] / 2 + cfg["cube"]["lift"]]) + [0, 0, height]
     # Cube U face up, F face towards the fingertips.
     add_cube(spec, cfg["cube"], center, quat=[0.5, 0.5, 0.5, 0.5])
     world.add_camera(name="top", pos=center + [0.0, 0, 0.27], xyaxes=look_at(center + [0.0, 0, 0.27], center, (1, 0, 0)),

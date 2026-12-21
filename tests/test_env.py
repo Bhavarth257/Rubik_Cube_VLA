@@ -47,6 +47,17 @@ def test_floor_ignores_parked_boxes(env):
     assert np.abs(env.data.joint("cube_free").qvel[:3]).max() < 10 and warnings(env.data) == 0
 
 
+def test_fingers_curl_towards_the_cube(env):
+    env.reset(options={"scramble": ""})
+    tips = [env.data.body(f"rh_{f}distal") for f in ("ff", "mf", "rf", "lf")]
+    before = [t.xpos[2] for t in tips]
+    ctrl = np.zeros(20)
+    ctrl[[8, 11, 14, 18]] = 1.0  # FFJ3, MFJ3, RFJ3, LFJ3
+    for _ in range(20):
+        env.step(env.action(ctrl))
+    assert all(t.xpos[2] > b + 0.03 for t, b in zip(tips, before))
+
+
 def test_action_round_trip(env):
     ctrl = np.linspace(0.2, 0.8, 20) * (env.ctrl_high - env.ctrl_low) + env.ctrl_low
     ctrl[:2] = 0
