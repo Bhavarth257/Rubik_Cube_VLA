@@ -32,6 +32,7 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
 | 23 | 2 | Held cube: only the front face could be learned | Solved (curriculum change) |
 | 24 | 2 | Free cube, all 12 turns: learning collapsed | Open (fix being tested) |
 | 25 | 2 | Python cube rules took half of the CPU simulation time | Solved (moved to C++) |
+| 26 | 2 | Training crashed: GPU out of memory | Cause found; do not run two GPU jobs at once |
 
 ---
 
@@ -183,6 +184,8 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
   Success is still counted only on normal starts. First check: 76% of these starts finish with no action at all,
   against 0% of normal starts, so every goal now gives reward from the beginning. In a one-minute test U' never
   appeared and D' appeared once, so the real run collects for up to 8 minutes.
+  After 18 minutes: 25% overall; D rose to 41% from 0-3%; U, U', R, F', L, B' still 0% from normal starts, though
+  their practice starts moved from 3 to 13-22 steps before the end. Then the run crashed (issue 26).
 - **Status: Open** until Gate 2 (80% per move, scored on CPU).
 
 ### 25. Python cube rules took half of the CPU simulation time
@@ -194,3 +197,12 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
   finger turn; 104 splits, 73 completed turns): identical positions, states and splits. All 50 tests pass.
 - **Result:** about 2x faster (469 to 957 control steps/s with 1 process, 2,270 to 4,786 with 8). This helps
   scoring, recording and the viewer. GPU training has its own batched version of the rules and is unchanged.
+
+### 26. Training crashed: GPU out of memory
+- **Problem:** the free-cube run stopped after 18 minutes with "Failed to allocate 5242880 bytes".
+- **Approach:** compared times and memory. Training had held steady near 1.5 GB of 4 GB. A separate SmolVLA training
+  job started on the same GPU at 12:18:32 and our run failed at 12:18:54; a memory test then failed the same way
+  while that job was starting again.
+- **Cause (from the timing):** two training jobs do not fit in 4 GB.
+- **Solution:** run one GPU job at a time. Checkpoints now also save the curriculum position, so a crashed run can
+  continue (`configs/ppo_e_free_bank_resumed.yaml`), and the log records free GPU memory.

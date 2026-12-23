@@ -43,11 +43,14 @@ if cfg.get("bank"):
         bank.collect(env, cfg["bank_steps"])
         torch.save((bank.states, bank.count), saved)
     print("bank of random turns per goal", bank.count.tolist(), flush=True)
+    if cfg["resume"] and "back" in resumed:
+        bank.back = resumed["back"].cuda()
     env.bank = bank
     env.reset(torch.ones(env.n, dtype=torch.bool, device="cuda"))
 net = ActorCritic(cfg["hidden"], cfg["init_std"]).cuda()
 if cfg["resume"]:
-    net.load_state_dict(torch.load(ROOT / cfg["resume"], weights_only=True)["model"])
+    resumed = torch.load(ROOT / cfg["resume"], weights_only=True)
+    net.load_state_dict(resumed["model"])
     net.log_std.data.fill_(float(torch.tensor(float(cfg["init_std"])).log()))
 opt = torch.optim.Adam(net.parameters(), lr=cfg["lr"], eps=1e-5)
 T, N, lr = cfg["horizon"], cfg["num_envs"], cfg["lr"]
@@ -60,7 +63,8 @@ window, log = [], open(out / "log.jsonl", "w")
 
 
 def save(name):
-    torch.save({"model": net.state_dict(), "cfg": cfg, "env_cfg": env_cfg, "iteration": it}, out / "tmp.pt")
+    extra = {"back": env.bank.back} if env.bank else {}
+    torch.save({"model": net.state_dict(), "cfg": cfg, "env_cfg": env_cfg, "iteration": it, **extra}, out / "tmp.pt")
     (out / "tmp.pt").rename(out / name)  # the viewer never sees a half-written file
 
 
@@ -114,7 +118,8 @@ while time.time() - start < 60 * cfg["minutes"]:
     rate = {k: sum(w[k] for w in window) / ends for k in stats}
     row = {"it": it, "min": round((time.time() - start) / 60, 2), "steps_M": round(it * T * N / 1e6, 2), "attempts": ends,
            **{k: round(v, 3) for k, v in rate.items()}, "reward": round(float(R.mean()), 4), "kl": round(kl, 4), "lr": lr,
-           "std": round(float(net.log_std.detach().exp().mean()), 3), "sps": round(it * T * N / (time.time() - start))}
+           "std": round(float(net.log_std.detach().exp().mean()), 3), "sps": round(it * T * N / (time.time() - start)),
+           "gpu_free_mb": torch.cuda.mem_get_info()[0] >> 20}
     log.write(json.dumps(row) + "\n")
     log.flush()
     if it % 5 == 0:
