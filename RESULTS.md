@@ -117,6 +117,17 @@ PPO on MuJoCo Warp, 2048 worlds. Attempt-by-attempt history: ISSUES_FACED.md 20 
 | (g) as (f), plus imitation of the recorded motions | 60% on the Gate 2 test after 12 minutes, worse than (f), stopped |
 | (h) as (g), ten times weaker imitation, from the (f) policy | **78% on the Gate 2 test** after 39 minutes (95% interval 75 to 81%): F, F', L', R', B, D, D' 96 to 100%, U 80%, B' 80%, U' 55%, L 29%, R 7%; paused |
 
+**The Gate 2 test here only covers first turns, from a fresh start.** Whole scrambles without resets, 78% policy, moves
+picked by the solver from the exact cube state (`expert/solve.py`, 60 scrambles per depth, R, L and U' avoided):
+
+| Scramble depth | Solved | Ended by drop | Ended by time limit |
+|---|---|---|---|
+| 1 | 82% | 5 | 6 |
+| 3 | 8% | 29 | 26 |
+| 5 | 0% | 41 | 19 |
+
+After one turn the cube has rotated 54 degrees and moved 17 mm (medians); see ISSUES_FACED.md 28.
+
 Stage (e), success per turn at the last reading (training worlds with normal starts and exploration noise; NOT the Gate 2 score):
 
 | B | D | L' | R' | B' | F' | F | U | D' | U' | R | L |

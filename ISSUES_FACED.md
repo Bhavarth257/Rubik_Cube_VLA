@@ -34,6 +34,7 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
 | 25 | 2 | Python cube rules took half of the CPU simulation time | Solved (moved to C++) |
 | 26 | 2 | Training crashed: GPU out of memory | Cause found; do not run two GPU jobs at once |
 | 27 | 2 | CUDA stopped working after the laptop slept | Workaround: reload the driver module |
+| 28 | 2 | The hand cannot do several turns in a row | Open |
 
 ---
 
@@ -234,3 +235,16 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
 - **Approach:** the system log showed two sleep and wake cycles and an Nvidia memory fault (Xid 31) just before.
 - **Workaround:** reload the driver's CUDA module, `sudo rmmod nvidia_uvm && sudo modprobe nvidia_uvm`; a reboot
   should also clear it. Training is now started so that the laptop does not go to sleep by itself meanwhile.
+
+### 28. The hand cannot do several turns in a row (open)
+- **Problem:** the 78% policy was used to solve whole scrambles without resets (`expert/solve.py`). It solves 82 to 88%
+  of 1-move scrambles, but 7 to 10% of 3-move and none of 5-move scrambles (60 each).
+- **Why it was missed:** our Gate 2 test puts the cube back in the palm before every turn, so it only measures first
+  turns. PLAN.md asks for random (state, move) pairs, which should include the states that turns leave behind.
+- **Cause:** after one turn the cube is rotated by 54 degrees and moved by 17 mm (medians). Later turns succeed 57% of
+  the time with the cube within 10 degrees of its start, 10% at 20 to 45 degrees and 5% beyond that.
+- **Tried:** opening the hand between turns. No real change, because the cube stays where it is.
+- **Correction:** part of the gap between training numbers and the Gate 2 test (issue 24) probably comes from this too:
+  after most successes training continues from the same pose.
+- **Next:** start practice from the poses that turns leave behind, reward finishing a turn with the cube straight, and
+  score turns in a row besides single turns.

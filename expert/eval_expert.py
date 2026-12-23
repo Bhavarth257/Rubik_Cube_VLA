@@ -19,7 +19,7 @@ from expert.policy import load_policy
 def wilson(k, n, z=1.96):
     p, d = k / n, 1 + z * z / n
     mid, half = (p + z * z / (2 * n)) / d, z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
-    return round(mid - half, 3), round(mid + half, 3)
+    return round(float(mid - half), 3), round(float(mid + half), 3)
 
 
 def init(path):
