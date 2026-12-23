@@ -1,0 +1,20 @@
+# Phase 2 stage (d), resumed from the run paused at iteration 25.
+# Stage (b) was dropped: with the cube held in place the fingers never turned the back face (see RESULTS.md).
+name: d_free_all_resumed
+goals: ["all"]
+env: {weld: false, lift: 0}
+num_envs: 2048
+horizon: 16
+epochs: 4
+minibatches: 4
+gamma: 0.98
+lam: 0.95
+clip: 0.2
+entropy: 0.004
+lr: 0.0005
+target_kl: 0.015
+hidden: [512, 256, 128]
+init_std: 0.8
+minutes: 120
+resume: runs/phase2/d_free_all_s0/paused.pt
+adopt: 0.5  # share of worlds where the goal becomes the face a finger started to turn
