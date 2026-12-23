@@ -128,6 +128,20 @@ picked by the solver from the exact cube state (`expert/solve.py`, 60 scrambles 
 
 After one turn the cube has rotated 54 degrees and moved 17 mm (medians); see ISSUES_FACED.md 28.
 
+**Assisted full solves.** Same policy, but after every turn the simulator places the cube back neatly in the open hand
+(colours unchanged, also after a drop). Turns are done by the fingers; holding the cube in place between turns is not.
+100 scrambles per depth, R, L and U' replaced by opposite turns (`expert/solve.py --put-back`):
+
+| Scramble depth | Solved | Median time | Turns tried per solve |
+|---|---|---|---|
+| 1 | 100 of 100 | 0.9 s | 1.5 |
+| 3 | 100 of 100 | 4.2 s | 4.8 |
+| 5 | 100 of 100 | 7.0 s | 7.2 |
+| 10 | 100 of 100 | 23.8 s | 20.2 |
+| 20 | 100 of 100 | 45.3 s | 38.3 |
+
+The 95% interval for 100 of 100 is 96 to 100%. This is the expert with the exact cube state and a solver, not a VLA.
+
 Stage (e), success per turn at the last reading (training worlds with normal starts and exploration noise; NOT the Gate 2 score):
 
 | B | D | L' | R' | B' | F' | F | U | D' | U' | R | L |

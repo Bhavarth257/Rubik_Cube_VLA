@@ -43,7 +43,14 @@ def direction(task, face, quarters, avoid):
     return 1 if quarters + 10 * (name in avoid) <= 4 - quarters + 10 * (name + "'" in avoid) else -1
 
 
-def episode(task, net, depth, rng, avoid, on_step=lambda text: None):
+def put_back(task, rng):
+    """ASSISTANCE, not a hand skill: the cube is placed back in the open hand as at the start, colours unchanged."""
+    state = task.env.cube.state
+    task.reset(rng, "")
+    task.env.cube.reset(task.env.data, state)
+
+
+def episode(task, net, depth, rng, avoid, on_step=lambda text: None, assisted=False):
     """Returns (outcome, control steps, results of the single turns)."""
     task.reset(rng, scramble(depth, rng))
     cube, tally, steps, todo = task.env.cube, Counter(), 0, []
@@ -62,7 +69,9 @@ def episode(task, net, depth, rng, avoid, on_step=lambda text: None):
                 result = task.step(net.act(task.observe()))
             steps += 1
         tally[result] += 1
-        if result == "dropped":
+        if assisted and not cube.solved:
+            put_back(task, rng)
+        elif result == "dropped":
             return "dropped", steps, tally
         if result == "success":
             todo[0][1] = (quarters - sign) % 4
@@ -80,8 +89,8 @@ def init(path):
 
 
 def job(args):
-    depth, seed, avoid = args
-    return depth, *episode(task, net, depth, np.random.default_rng([777, depth, seed]), avoid)
+    depth, seed, avoid, assisted = args
+    return depth, *episode(task, net, depth, np.random.default_rng([777, depth, seed]), avoid, assisted=assisted)
 
 
 if __name__ == "__main__":
@@ -91,6 +100,7 @@ if __name__ == "__main__":
     p.add_argument("--n", type=int, default=100)
     p.add_argument("--avoid", nargs="*", default=[], help="turns the hand cannot do well")
     p.add_argument("--workers", type=int, default=10)
+    p.add_argument("--put-back", action="store_true", help="assisted: place the cube back neatly after every turn")
     p.add_argument("--view", action="store_true")
     a = p.parse_args()
     if a.view:
@@ -112,16 +122,18 @@ if __name__ == "__main__":
                 time.sleep(max(0, clock[0] - time.time()))
 
             while v.is_running():
-                outcome, steps, tally = episode(task, net, a.depths[-1], rng, a.avoid, show)
+                outcome, steps, tally = episode(task, net, a.depths[-1], rng, a.avoid, show, a.put_back)
                 done[outcome] += 1
                 print(f"{outcome} after {steps / 20:.0f} s, turns {dict(tally)}", flush=True)
                 for _ in range(40):
                     show(outcome.upper())
         os._exit(0)  # the viewer can crash during normal interpreter shutdown
+    if a.put_back:
+        print("ASSISTED: the cube is placed back neatly after every turn")
     print("depth | solved (95% interval) | median time to solve | turns tried per solve | how the rest ended | single turns")
     with get_context("spawn").Pool(a.workers, init, (a.checkpoint,)) as pool:
         for depth in a.depths:
-            r = pool.map(job, [(depth, s, a.avoid) for s in range(a.n)], chunksize=1)
+            r = pool.map(job, [(depth, s, a.avoid, a.put_back) for s in range(a.n)], chunksize=1)
             ok = [x for x in r if x[1] == "solved"]
             rest = Counter(x[1] for x in r if x[1] != "solved")
             turns = sum((x[3] for x in r), Counter())

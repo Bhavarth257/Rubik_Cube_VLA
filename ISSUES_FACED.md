@@ -252,3 +252,5 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
 - **Now training** (`configs/ppo_i_in_a_row.yaml`): the renamed view, 85% of successes continue from the same pose, and
   a turn that leaves the cube neat earns extra. Scoring now includes whole scrambles. Before training: 82%, 7% and 12%
   of 1-, 2- and 3-move scrambles solved (60 each).
+- **Assisted alternative:** if the simulator places the cube back neatly after every turn, the 78% policy solves 100 of 100
+  scrambles at every depth up to 20. This must be stated wherever such results are reported.
