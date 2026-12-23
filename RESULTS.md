@@ -101,3 +101,24 @@ The live window was open during the benchmarks, so both numbers are slightly low
 
 Bugs found and fixed: hand was upside down at first (cube on the back of the hand); parked collision boxes hit the floor
 when the cube tipped over. Both now have tests.
+
+## Phase 2: RL expert (in progress, Gate 2 not reached)
+
+PPO on MuJoCo Warp, 2048 worlds. Attempt-by-attempt history: ISSUES_FACED.md 20 to 26.
+
+| Stage | Result |
+|---|---|
+| (a) cube held, front face | **1000 of 1000 turns in CPU MuJoCo** (95% interval 99.6 to 100%), 0.78 s mean; at most 0.6 mm overlap and 23 N |
+| (b) cube held, all faces | dropped: with the cube held, random finger motion never turned the back face, and top and bottom barely; with the free cube all 12 turns occurred |
+| (c) free cube with soft support | skipped |
+| (d) free cube, all turns, goal adoption | 19% after 16 minutes; eight turns at 0 to 3%, stopped |
+| (e) free cube, backwards curriculum | 39% after 18 + 39 minutes, levelled off, stopped |
+| (f) as (e), full-length practice starts | examples collected, learning not started |
+
+Stage (e), success per turn at the last reading (training worlds with normal starts and exploration noise; NOT the Gate 2 score):
+
+| B | D | L' | R' | B' | F' | F | U | D' | U' | R | L |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 74% | 70% | 68% | 68% | 61% | 56% | 53% | 21% | 3% | 2% | 1% | 0% |
+
+Other endings in stage (e): 4% wrong face, 6% dropped, 51% timeout.
