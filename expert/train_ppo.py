@@ -33,6 +33,7 @@ torch.manual_seed(a.seed)
 env = WarpCubeEnv(env_cfg, cfg["num_envs"], parse_goals(cfg["goals"]), seed=a.seed,
                   adopt=cfg.get("adopt", 0.0), bank=cfg.get("bank", 0.0))
 fair = ~env.adopts & ~env.banked  # success rates count only normal starts whose goal is never changed
+resumed = torch.load(ROOT / cfg["resume"], weights_only=True) if cfg["resume"] else {}
 if cfg.get("bank"):
     bank = Bank(env, parse_goals(cfg["goals"]))
     saved = ROOT / cfg["bank_file"]
@@ -43,13 +44,12 @@ if cfg.get("bank"):
         bank.collect(env, cfg["bank_steps"])
         torch.save((bank.states, bank.count), saved)
     print("bank of random turns per goal", bank.count.tolist(), flush=True)
-    if cfg["resume"] and "back" in resumed:
+    if "back" in resumed:
         bank.back = resumed["back"].cuda()
     env.bank = bank
     env.reset(torch.ones(env.n, dtype=torch.bool, device="cuda"))
 net = ActorCritic(cfg["hidden"], cfg["init_std"]).cuda()
 if cfg["resume"]:
-    resumed = torch.load(ROOT / cfg["resume"], weights_only=True)
     net.load_state_dict(resumed["model"])
     net.log_std.data.fill_(float(torch.tensor(float(cfg["init_std"])).log()))
 opt = torch.optim.Adam(net.parameters(), lr=cfg["lr"], eps=1e-5)
