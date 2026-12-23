@@ -171,10 +171,18 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
 - **Attempt 1:** success fell to 0% within 3 minutes; the joint-speed penalty dominated. Reduced penalties.
 - **Attempt 2:** still 0%: with 12 goals, a random turn is almost always the wrong face, so the policy learned to
   turn nothing.
-- **Attempt 3 (current):** "goal adoption": in half the worlds, once a finger starts turning any face, that face
+- **Attempt 3:** "goal adoption": in half the worlds, once a finger starts turning any face, that face
   becomes the goal, so the policy first learns to finish turns, then to start the right one. Success is counted
   only in the other half. Reached 5% at 2 minutes where earlier runs had 0%. Paused once for Isaac Sim, then
   resumed from the saved policy (`configs/ppo_d_free_all_resumed.yaml`).
+  Stopped after 16 minutes at 19%: L' 81%, B 74%, R' 39%, F 22%, the other eight turns 0-3%. The adopted goals were
+  always the faces the policy already liked to turn, so it never practised the others.
+- **Attempt 4 (current):** backwards curriculum. Random finger motion completes nearly every turn by chance; the
+  states just before those turns are saved, and half the worlds start practice there, first 1-3 control steps before
+  the end, then earlier as each turn is mastered (`Bank` in `envs/warp_env.py`, `configs/ppo_e_free_bank.yaml`).
+  Success is still counted only on normal starts. First check: 76% of these starts finish with no action at all,
+  against 0% of normal starts, so every goal now gives reward from the beginning. In a one-minute test U' never
+  appeared and D' appeared once, so the real run collects for up to 8 minutes.
 - **Status: Open** until Gate 2 (80% per move, scored on CPU).
 
 ### 25. Python cube rules took half of the CPU simulation time
