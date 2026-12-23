@@ -17,22 +17,22 @@ drives the cube.*
 |---|---|
 | 0. Check which models fit on which GPU | Done |
 | 1. Hand, cube, cameras, tests | Done |
-| 2. RL policy that can turn any face | In progress, 39% per turn, needs 80% |
-| 3. Record the dataset | Not started |
+| 2. RL policy that can turn any face | 84% per turn from a fresh start; several turns in a row do not work yet |
+| 3. Record the dataset | 1-move scrambles done (3,000 solves), with the cube placed back after each turn |
 | 4. Train and evaluate the VLA models | Not started |
 | 5. Sort and count the failures | Not started |
 | 6. Quantization: bf16, int8, nf4 (optional) | Not started |
 
 With the cube held in place, the policy turned the front face 1000 times out of 1000 in CPU MuJoCo, in 0.78 s on
-average. With the cube loose in the palm and all 12 turns, the last training run ended here:
+average. With the cube loose in the palm, 1000 random turns in CPU MuJoCo gave:
 
-| B | D | L' | R' | B' | F' | F | U | D' | U' | R | L | Overall |
+| F | F' | L' | R' | D | B | D' | U | B' | U' | L | R | Overall |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 74% | 70% | 68% | 68% | 61% | 56% | 53% | 21% | 3% | 2% | 1% | 0% | 39% |
+| 100% | 100% | 100% | 100% | 99% | 96% | 96% | 96% | 89% | 83% | 47% | 6% | 84% |
 
-These numbers come from training on the GPU. The official score is 1000 random turns in CPU MuJoCo, and that has not
-been run for the loose cube yet. The last four turns are slower motions, and most of their practice examples were
-missing the beginning. The next run uses full-length examples.
+L and R are done as three opposite turns. After a turn the cube lies crooked in the hand and the next turn usually fails,
+so for now the simulator places the cube back after every turn. With that help an earlier version of the policy (78%)
+solved 100 of 100 scrambles of 20 moves.
 
 [RESULTS.md](RESULTS.md) has all measurements. [ISSUES_FACED.md](ISSUES_FACED.md) lists what went wrong and how it was
 fixed.

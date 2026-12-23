@@ -66,7 +66,7 @@ Assumes 3 s (60 frames) per face turn, 5 epochs, action expert at 78 ms per samp
    1.6% at 5. This assumes a perfect view of three faces with no finger occlusion.
 
 ### Versions
-mujoco 4.2.0, mujoco-warp 4.2.0, warp-lang 1.20.1, torch 2.11.0+cu130, lerobot 0.7.1, transformers 5.22.2,
+mujoco 4.2.0, mujoco-warp 4.2.0, warp-lang 1.20.1, datasets 5.2.0, torchcodec 0.17.0, pyarrow 27.0.0, torch 2.11.0+cu130, lerobot 0.7.1, transformers 5.22.2,
 peft 0.22.0, bitsandbytes 0.51.0, gymnasium 1.4.0, kociemba 1.2.1, numpy 2.5.5, Python 3.12.
 
 Read at commits: openpi 215abfb, Isaac-GR00T 83485ee, openvla-oft e4287e9, lerobot 7b8becc, mujoco_menagerie c78175e.
@@ -102,7 +102,7 @@ The live window was open during the benchmarks, so both numbers are slightly low
 Bugs found and fixed: hand was upside down at first (cube on the back of the hand); parked collision boxes hit the floor
 when the cube tipped over. Both now have tests.
 
-## Phase 2: RL expert (in progress, Gate 2 not reached)
+## Phase 2: RL expert
 
 PPO on MuJoCo Warp, 2048 worlds. Attempt-by-attempt history: ISSUES_FACED.md 20 to 26.
 
@@ -116,6 +116,7 @@ PPO on MuJoCo Warp, 2048 worlds. Attempt-by-attempt history: ISSUES_FACED.md 20 
 | (f) as (e), full-length practice starts | after 16 minutes: **64% on the Gate 2 test** (643 of 1000, 95% interval 61 to 67%); seven turns at 94 to 100%, U 66%, D' 19%, L, R, U' 0% |
 | (g) as (f), plus imitation of the recorded motions | 60% on the Gate 2 test after 12 minutes, worse than (f), stopped |
 | (h) as (g), ten times weaker imitation, from the (f) policy | **78% on the Gate 2 test** after 39 minutes (95% interval 75 to 81%): F, F', L', R', B, D, D' 96 to 100%, U 80%, B' 80%, U' 55%, L 29%, R 7%; paused |
+| (i) as (h), nearest equivalent cube orientation, 85% of successes continue from the same pose, reward for a tidy cube | **84% on the Gate 2 test** (844 of 1000): F, F', L', R' 100%, D 99%, B, D', U 96%, B' 89%, U' 83%, **L 47%, R 6%**; stopped to record the dataset |
 
 **The Gate 2 test here only covers first turns, from a fresh start.** Whole scrambles without resets, 78% policy, moves
 picked by the solver from the exact cube state (`expert/solve.py`, 60 scrambles per depth, R, L and U' avoided):
@@ -149,3 +150,30 @@ Stage (e), success per turn at the last reading (training worlds with normal sta
 | 74% | 70% | 68% | 68% | 61% | 56% | 53% | 21% | 3% | 2% | 1% | 0% |
 
 Other endings in stage (e): 4% wrong face, 6% dropped, 51% timeout.
+
+## Phase 3: dataset, 1-move scrambles (2026-12-23)
+
+**Assisted task: after every turn the simulator places the cube back neatly in the open hand, colours unchanged.** Policy:
+stage (i). R and L are done as three opposite turns. One episode is one turn. Half of the solves have random pushes on
+the fingers, with the correct action recorded. `data/record.py configs/record_d1.yaml`, 380 s for the training set.
+
+| | Training | Validation |
+|---|---|---|
+| Solves (different seeds) | 3,000 | 150 |
+| Episodes | 3,961 | 194 |
+| Frames at 20 fps | 77,871 | 3,559 |
+| Size | 3.5 GB | 161 MB |
+| Turns that worked, no pushes | 98% | 100% |
+| Turns that worked, with pushes | 96% | 96% |
+| Recorded actions replayed: right face turned | 99 of 99 | 82 of 82 |
+
+Each frame: two 224x224 pictures, 24 joint angles, 20 finger targets, the text "solve the cube". Turns in the training set:
+R' 1009, L' 931, the other eight 233 to 279 each; R' and L' are more common because they also replace R and L.
+
+**Can the turn be read from the pictures?** Comparing the first picture of each validation episode with 1,500 training
+episodes (closest picture wins): side camera 194 of 194 right, both cameras 194 of 194, top camera alone 90% (it confuses
+D and D').
+
+**SmolVLA loads it.** Pretrained `lerobot/smolvla_base`, action expert trained (100M of 450M weights), bf16, batch 8, chunk
+20, 100 steps: 0.79 s per step, 2.5 GB used by PyTorch, loss 2.58 to 1.12. One pass over the data is 9,734 steps, about 2.1 hours.
+The other models have not been tried on this dataset yet.

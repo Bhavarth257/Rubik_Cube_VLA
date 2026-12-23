@@ -30,11 +30,13 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
 | 21 | 2 | GPU and CPU results seemed to disagree | Solved (my test was wrong) |
 | 22 | 2 | Policy learned to never touch the cube | Solved |
 | 23 | 2 | Held cube: only the front face could be learned | Solved (curriculum change) |
-| 24 | 2 | Free cube, all 12 turns: learning collapsed | Open (fix being tested) |
+| 24 | 2 | Free cube, all 12 turns: learning collapsed | Mostly solved: 84% overall, L and R still fail |
 | 25 | 2 | Python cube rules took half of the CPU simulation time | Solved (moved to C++) |
 | 26 | 2 | Training crashed: GPU out of memory | Cause found; do not run two GPU jobs at once |
 | 27 | 2 | CUDA stopped working after the laptop slept | Workaround: reload the driver module |
-| 28 | 2 | The hand cannot do several turns in a row | Open |
+| 28 | 2 | The hand cannot do several turns in a row | Open; worked around by placing the cube back |
+| 29 | 3 | Top camera alone cannot tell D from D' | Solved: use both cameras |
+| 30 | 3 | LeRobot's training log can upload itself | Solved: switched off |
 
 ---
 
@@ -209,7 +211,8 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
   Gate 2 test: 68% after 19 minutes, **78% after 39 minutes** (D' 96%, U 80%, U' 55%, L 29%, R 7%; B' down to 80%).
   Paused there; continue with `configs/ppo_h_imitate_light_resumed.yaml`.
 - **Decision (23 December):** cubes may be solved without turns that do not work, using three opposite turns instead.
-- **Status: Open** until Gate 2 (80% per move, scored on CPU).
+- **Result:** training on turns in a row (issue 28) also raised the Gate 2 test to **84%** (L 47%, R 6%, the rest 83 to 100%).
+- **Status: mostly solved.** L and R are done as three opposite turns.
 
 ### 25. Python cube rules took half of the CPU simulation time
 - **Problem:** the split/snap rules run after every physics step (25 per control step), so the Python overhead was
@@ -254,3 +257,18 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
   of 1-, 2- and 3-move scrambles solved (60 each).
 - **Assisted alternative:** if the simulator places the cube back neatly after every turn, the 78% policy solves 100 of 100
   scrambles at every depth up to 20. This must be stated wherever such results are reported.
+- **Decision (23 December):** use the assisted version for the first VLA dataset. The training above was stopped after about
+  10 minutes; second turns had gone from 13% to 16%.
+
+## Phase 3: dataset
+
+### 29. The top camera alone cannot tell D from D'
+- **Check:** before training a VLA, test whether the first picture shows which turn is needed.
+- **Found:** the closest-picture test is right 90% of the time with the top camera; the errors printed (12 of 19) were all D' read as D. The bottom
+  layer is hidden in the palm. With the side camera it is right 194 of 194 times.
+- **Solution:** always give the models both cameras.
+
+### 30. LeRobot's training log can upload itself
+- **Found:** LeRobot 0.7.1 sends training logs to a Hugging Face Space whenever the user is logged in there. We were not
+  logged in, so nothing was sent.
+- **Solution:** `scripts/train_smolvla.sh` switches off both this and the model upload.
