@@ -1,0 +1,177 @@
+# Issues faced
+
+Every problem met so far: what happened, what we tried, how it was solved. Newest phase last.
+Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Open**.
+
+## Summary
+
+| # | Phase | Issue | Status |
+|---|---|---|---|
+| 1 | 0 | GPU has 4 GB, the plan assumed 24 GB | Open (decision) |
+| 2 | 0 | Very slow package download | Solved |
+| 3 | 0 | Install timed out on the NVIDIA package server | Solved |
+| 4 | 0 | ROS 2 Python packages leak into the project | Worked around |
+| 5 | 0 | kociemba solutions are not the shortest | Solved |
+| 6 | 0 | pi0 / pi0-FAST too big for 4 GB | Worked around |
+| 7 | 0 | fp16 training crashed | Solved |
+| 8 | 1 | Plan's six-slab cube would block fingers | Solved (design change) |
+| 9 | 1 | Cube parts collided with each other | Solved |
+| 10 | 1 | A face spun far too freely | Solved |
+| 11 | 1 | A face locked again one step after unlocking | Solved |
+| 12 | 1 | MuJoCo ignored the moved collision box | Solved |
+| 13 | 1 | Cameras showed nothing | Solved |
+| 14 | 1 | A light tap unlocked a face | Solved |
+| 15 | 1 | Demo motor made the face vibrate | Solved |
+| 16 | 1 | Tumbling cube was thrown by the floor | Solved |
+| 17 | 1 | Hand was upside down | Solved |
+| 18 | 1 | Contact torque code was slow | Solved |
+| 19 | 1 | Viewer crashed when closing | Worked around |
+| 20 | 2 | GPU simulator rejected parts of the model | Solved |
+| 21 | 2 | GPU and CPU results seemed to disagree | Solved (my test was wrong) |
+| 22 | 2 | Policy learned to never touch the cube | Solved |
+| 23 | 2 | Held cube: only the front face could be learned | Solved (curriculum change) |
+| 24 | 2 | Free cube, all 12 turns: learning collapsed | Open (fix being tested) |
+
+---
+
+## Phase 0: environment and feasibility
+
+### 1. GPU has 4 GB, the plan assumed 24 GB
+- **Problem:** the laptop has an RTX 3050 with 4 GB. PLAN.md assumed a 24 GB card.
+- **Approach:** measured instead of guessing (`scripts/phase0/vram_test*.py`). SmolVLA fits (1.1 GB with LoRA).
+  pi0 and pi0-FAST fit only with 4-bit weights (#6). OpenVLA-OFT (27 GB) and GR00T (40 GB) do not fit, by their docs.
+- **Status: Open.** Which GPU to use for VLA training is still the user's decision (rented 48 GB recommended).
+
+### 2. Very slow package download
+- **Problem:** the first install wanted several GB (JAX with CUDA 12 plus a new PyTorch) at about 0.5 MB/s.
+- **Approach:** found that PyTorch 2.11 for CUDA 13 and its NVIDIA libraries were already in the uv cache from an
+  earlier Isaac Sim install, and resolved against those versions.
+- **Solution:** `scripts/setup_env.sh` pins those versions. JAX/MJX was dropped: MuJoCo Warp does the same GPU job.
+
+### 3. Install timed out on the NVIDIA package server
+- **Problem:** `pypi.nvidia.com` timed out mid-download.
+- **Approach:** the cache is keyed by package index; the cached NVIDIA wheels came from that same server.
+- **Solution:** list `pypi.nvidia.com` first and set `UV_HTTP_TIMEOUT=300`. Download fell from 1.7 GB to ~0.5 GB.
+
+### 4. ROS 2 Python packages leak into the project
+- **Problem:** the shell sources ROS 2 Humble, whose Python 3.10 packages broke pytest in the Python 3.12 venv.
+- **Solution:** run project commands after `unset PYTHONPATH`. ROS setup itself was not touched.
+
+### 5. kociemba solutions are not the shortest
+- **Problem:** "distance to solved" in the plan uses kociemba's solution length, but kociemba returned a solution
+  longer than the scramble for 22% of depth-5 scrambles (one 3-move scramble got 11 moves).
+  Demos would be longer than needed and "wrong move" failure labels would be wrong.
+- **Solution:** exact shortest solution up to 6 quarter turns (meet-in-the-middle search, `envs/cube_model.py`),
+  kociemba only beyond that. Tested.
+
+### 6. pi0 / pi0-FAST too big for 4 GB
+- **Problem:** 3 to 3.5 billion weights do not fit in 4 GB at normal precision.
+- **Approach:** 4-bit (nf4) weights with bitsandbytes. Stock LeRobot then fails, because it reads `weight.dtype`
+  to choose casts and 4-bit weights report uint8. Tried int8 (out of memory) and LoRA without gradient
+  checkpointing (out of memory).
+- **Solution:** `scripts/phase0/vram_test_pi0_4bit.py` patches those checks in memory. pi0 trains at 2.9 GB.
+- **Caveat:** random weights, so this proves memory and speed only. Training would take ~57 h per pass at depth 1.
+
+### 7. fp16 training crashed
+- **Problem:** `GradScaler` refused gradients because LeRobot keeps some trained SmolVLA weights in bf16.
+- **Solution:** cast trainable weights to fp32 in fp16 mode. Result: fp16 is no faster than bf16, so bf16 stays.
+
+---
+
+## Phase 1: cube and scene
+
+### 8. Plan's six-slab cube would block fingers
+- **Problem:** six overlapping face slabs, five locked: a finger pushing the top row of the front face touches the
+  locked front slab there and is blocked, so the top layer could never be pushed from its side.
+- **Solution:** the cube is one solid box. When contact torque on a layer stays above the breakaway limit, it splits
+  into "turning layer + the other two layers", and joins again when the layer snaps. Only one layer can turn at a
+  time, as on a real cube. Splitting only rewrites fields the GPU simulator can vary per world.
+
+### 9. Cube parts collided with each other
+- **Problem:** the first physics test exploded: unused collision boxes, all parked at the same point, hit each other.
+- **Solution:** contact exclusions between all cube parts.
+
+### 10. A face spun far too freely
+- **Problem:** a pushed layer coasted past 180 degrees.
+- **Solution:** turning damping 0.0002 → 0.001 Nm·s/rad, closer to a real cube. (An estimate, see RESULTS.md.)
+
+### 11. A face locked again one step after unlocking
+- **Problem:** the moment a layer unlocked it moved away from the finger, contact torque dropped for an instant,
+  and the rule locked it again.
+- **Solution:** rejoin only after 0.1 s with no push (`rejoin_s`).
+
+### 12. MuJoCo ignored the moved collision box
+- **Problem:** after splitting, the core box still behaved as a full cube.
+- **Cause:** MuJoCo caches that a geom sits at its body's centre (`geom_sameframe`) and then ignores `geom_pos`.
+- **Solution:** clear that flag for the boxes that move.
+
+### 13. Cameras showed nothing
+- **Problem:** rendered frames showed only the floor.
+- **Cause:** boxes parked 50 m away made MuJoCo think the scene was huge, so the near clipping plane cut everything.
+- **Solution:** set the scene size (`stat.extent`) by hand.
+
+### 14. A light tap unlocked a face
+- **Problem:** the first instant of a finger contact gives a force spike above the breakaway torque.
+- **Solution:** the torque must stay above the limit for 10 ms (`breakaway_s`).
+
+### 15. Demo motor made the face vibrate
+- **Problem:** the viewer's test motor (velocity control) was unstable on such a light layer.
+- **Solution:** constant torque plus extra damping, in the demo only.
+
+### 16. Tumbling cube was thrown by the floor
+- **Problem:** a rare numerical blow-up during turning.
+- **Cause:** parked boxes are 50 m "below" the cube in its own frame. When the cube tipped, they swung through the
+  infinite floor plane, which pushed back hard.
+- **Solution:** parked boxes ignore the floor. Regression test added.
+
+### 17. Hand was upside down
+- **Problem:** the first scene had the cube on the **back** of the hand; fingers curled away and could not touch it.
+  The first finger-turn searches found nothing because of this.
+- **Solution:** use the hand orientation from MuJoCo Menagerie. Test added: flexing fingers must move the tips up.
+
+### 18. Contact torque code was slow
+- **Problem:** per-contact Python code took most of the simulation time.
+- **Solution:** vectorised it; checked it gives identical torques (largest difference 7e-18).
+
+### 19. Viewer crashed when closing
+- **Problem:** MuJoCo's passive viewer dumped core at Python shutdown.
+- **Solution:** exit with `os._exit(0)` after the window closes.
+
+---
+
+## Phase 2: RL expert
+
+### 20. GPU simulator rejected parts of the model
+- **Problems:** MuJoCo Warp does not accept the CPU flag that disables mid-phase collision; it cannot vary
+  `geom_contype` per world; its data has no rotation matrices, only quaternions.
+- **Solution:** clear the flag for the GPU copy; switch boxes on and off by moving them (`geom_pos`), which can vary
+  per world; convert quaternions in torch. A training copy without visual-only shapes (180 stickers) runs faster.
+
+### 21. GPU and CPU results seemed to disagree
+- **Problem:** replaying the same finger motion, the cube slid ~1.5 cm on the GPU and the turn failed.
+- **Approach:** compared solver settings: at rest both agree to 0.1 mm, at 10 or 100 iterations alike.
+- **Cause:** my comparison was wrong: the CPU environment holds the wrist still, the GPU replay passed raw wrist values.
+- **Result:** with the wrist held and small random offsets, the motion succeeds 57% on CPU and 49% on GPU (not a
+  significant difference with 60 CPU trials).
+
+### 22. Policy learned to never touch the cube
+- **Problem:** first held-cube run: success went from 0.3% to 0%. The penalty for turning the wrong face (-3) and the
+  joint-speed penalty outweighed the small reward for pushing.
+- **Solution:** one-time credit for getting a fingertip closer and pushing harder than before in the attempt (cannot be
+  farmed by holding), smaller penalties. Front face then reached 100% (1,000 of 1,000 on CPU) in 6 minutes.
+
+### 23. Held cube: only the front face could be learned
+- **Problem:** starting from the front-face policy, training all 12 turns stayed at the front face only for 9 minutes.
+- **Approach:** tested whether the hand can reach each face: 2,048 worlds of random finger motion.
+  Held cube: the back face never turned, top and bottom barely. Free cube: all 12 turns happened by chance, 3% drops.
+- **Solution:** skip the plan's held-cube "all faces" stage and train the free cube directly.
+
+### 24. Free cube, all 12 turns: learning collapsed (open)
+- **Attempt 1:** success fell to 0% within 3 minutes; the joint-speed penalty dominated. Reduced penalties.
+- **Attempt 2:** still 0%: with 12 goals, a random turn is almost always the wrong face, so the policy learned to
+  turn nothing.
+- **Attempt 3 (current):** "goal adoption": in half the worlds, once a finger starts turning any face, that face
+  becomes the goal, so the policy first learns to finish turns, then to start the right one. Success is counted
+  only in the other half. Reached 5% at 2 minutes where earlier runs had 0%. Paused once for Isaac Sim, then
+  resumed from the saved policy (`configs/ppo_d_free_all_resumed.yaml`).
+- **Status: Open** until Gate 2 (80% per move, scored on CPU).
