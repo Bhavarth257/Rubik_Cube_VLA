@@ -33,6 +33,7 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
 | 24 | 2 | Free cube, all 12 turns: learning collapsed | Open (fix being tested) |
 | 25 | 2 | Python cube rules took half of the CPU simulation time | Solved (moved to C++) |
 | 26 | 2 | Training crashed: GPU out of memory | Cause found; do not run two GPU jobs at once |
+| 27 | 2 | CUDA stopped working after the laptop slept | Workaround: reload the driver module |
 
 ---
 
@@ -227,3 +228,9 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
 - **Cause (from the timing):** two training jobs do not fit in 4 GB.
 - **Solution:** run one GPU job at a time. Checkpoints now also save the curriculum position, so a crashed run can
   continue (`configs/ppo_e_free_bank_resumed.yaml`), and the log records free GPU memory.
+
+### 27. CUDA stopped working after the laptop slept
+- **Problem:** training would not start: "CUDA unknown error" (999), although the GPU was idle and `nvidia-smi` worked.
+- **Approach:** the system log showed two sleep and wake cycles and an Nvidia memory fault (Xid 31) just before.
+- **Workaround:** reload the driver's CUDA module, `sudo rmmod nvidia_uvm && sudo modprobe nvidia_uvm`; a reboot
+  should also clear it. Training is now started so that the laptop does not go to sleep by itself meanwhile.
