@@ -41,8 +41,9 @@ def features(env):
             "action": {"dtype": "float32", "shape": (len(motors),), "names": motors}}
 
 
-def one_turn(task, net, rng, cfg):
-    """Returns (result, frames, pushed). The expert acts on the true state; the frames hold what a VLA may see."""
+def one_turn(task, net, rng, cfg, on_step=None):
+    """Returns (result, frames, pushed). The expert acts on the true state; the frames hold what a VLA may see.
+    With `on_step` (live window) nothing is rendered or stored; the motion is the same."""
     env, frames, result = task.env, [], None
     pushes = rng.random() < cfg["push_share"]
     burst, push = 0, None
@@ -52,9 +53,12 @@ def one_turn(task, net, rng, cfg):
         wanted = (task.target[0, 2:] + 0.25 * action[0]).clamp(-1, 1)
         stored = task.target[0].clone()
         stored[2:] = wanted
-        frames.append({**{f"observation.images.{c}": env.render(c).copy() for c in CAMERAS},
-                       "observation.state": env.data.qpos[env.hand_q].astype(np.float32),
-                       "action": stored.numpy().astype(np.float32), "task": TASK})
+        if on_step:
+            on_step(pushes)
+        else:
+            frames.append({**{f"observation.images.{c}": env.render(c).copy() for c in CAMERAS},
+                           "observation.state": env.data.qpos[env.hand_q].astype(np.float32),
+                           "action": stored.numpy().astype(np.float32), "task": TASK})
         if pushes and burst == 0 and rng.random() < 0.15:
             burst, push = 3, torch.tensor(rng.uniform(-1, 1, 18) * cfg["push_size"], dtype=torch.float32)
         if burst:
