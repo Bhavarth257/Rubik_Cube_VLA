@@ -191,8 +191,16 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
   the examples are good. But these turns are slow (27-33 steps from loose layer to finish, against 16-24 for most
   learned turns), and only 40 steps were saved: just 15-36% of their examples include the start of the motion
   (50-75% for the others). They were also rare (8-41 examples).
-- **Attempt 5 (current):** save 80 steps (a full attempt), and multiply rare examples by replaying them with small
+- **Attempt 5:** save 80 steps (a full attempt), and multiply rare examples by replaying them with small
   offsets; one 36-second pass took U' from 8 to 30 examples (`configs/ppo_f_free_bank80.yaml`).
+  After 16 minutes U had doubled (21% to 41%), but practice for L, R, U' and D' had not moved earlier at all.
+- **Training numbers understate the policy:** they include random exploration motion. The Gate 2 test (1000 random
+  turns, CPU, no exploration) gave 64%: B, B', L' 100%, D 99%, F and R' 98%, F' 94%, U 66%, D' 19%, L, R and U' 0%.
+- **Wrong guess:** that exploration noise kept those turns below the 60% needed to move practice earlier. Removing the
+  noise changed almost nothing. The policy fails the harder part: 11-26% from 20-24 steps before the end, while
+  replaying the recorded motions from 20 steps works 37-55% of the time.
+- **Attempt 6 (current):** use the recorded finger motions too, not only their start states: an imitation loss for
+  turns that are not mastered yet (`configs/ppo_g_imitate.yaml`). The threshold is now 50%.
 - **Status: Open** until Gate 2 (80% per move, scored on CPU).
 
 ### 25. Python cube rules took half of the CPU simulation time

@@ -352,6 +352,32 @@ class Bank:
                 self._keep(turned, live & wanted & (turned.abs().sum(1) == 1), past)
                 live &= ~(turned != 0).any(1)
 
+    def demos(self, env, steps=45):
+        """Observations and actions of the last `steps` control steps of every example: [goal, example * step, ...]."""
+        first, everyone = env.qpos.shape[1] + env.qvel.shape[1], torch.ones(env.n, dtype=torch.bool, device="cuda")
+        target = self.states[:, :, -steps - 1:, first:first + env.target.shape[1]]
+        self.actions = ((target[:, :, 1:, 2:] - target[:, :, :-1, 2:]) / ACTION_SCALE).clamp(-1, 1).flatten(1, 2)
+        snaps, obs = self.states[:, :, -steps - 1:-1].flatten(1, 2), []
+        flat, goal = snaps.flatten(0, 1), self.goals.repeat_interleave(snaps.shape[1], 0)
+        for i in range(0, len(flat), env.n):
+            part = flat[i:i + env.n]
+            w = torch.arange(len(part), device="cuda")
+            env.reset(everyone)
+            env.restore(w, part)
+            env.goal[w] = goal[i:i + env.n]
+            obs.append(env.observe()[w].clone())
+        self.obs = torch.cat(obs).reshape(*snaps.shape[:2], -1)
+
+    def sample_demos(self, n):
+        """Random demonstration steps of the goals that are not mastered yet, or None."""
+        todo = (self.back < self.LENGTH).nonzero()[:, 0]
+        if not len(todo):
+            return None
+        g = todo[torch.randint(len(todo), (n,), device="cuda")]
+        per_example = self.obs.shape[1] // self.PER_GOAL
+        i = (torch.rand(n, device="cuda") * self.count[g].clamp(max=self.PER_GOAL) * per_example).long()
+        return self.obs[g, i], self.actions[g, i]
+
     def start(self, env, mask):
         w = mask.nonzero()[:, 0]
         have = self.count > 0
@@ -369,6 +395,6 @@ class Bank:
         w = env.banked & ended & (g >= 0)
         self.tally.index_add_(0, g[w], torch.stack([success[w].float(), torch.ones_like(success[w]).float()], 1))
         full = self.tally[:, 1] >= 100
-        good = full & (self.tally[:, 0] > 0.6 * self.tally[:, 1])
+        good = full & (self.tally[:, 0] > 0.5 * self.tally[:, 1])
         self.back = torch.where(good, self.back + 1, self.back).clamp(max=self.LENGTH)
         self.tally[full] = 0

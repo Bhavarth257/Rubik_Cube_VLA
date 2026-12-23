@@ -46,6 +46,8 @@ if cfg.get("bank"):
         bank.amplify(env, cfg.get("bank_passes", 0))
         torch.save((bank.states, bank.count), saved)
     print("bank of random turns per goal", bank.count.tolist(), flush=True)
+    if cfg.get("imitate"):
+        bank.demos(env)
     if "back" in resumed:
         bank.back = resumed["back"].cuda()
     env.bank = bank
@@ -106,6 +108,9 @@ while time.time() - start < 60 * cfg["minutes"]:
             vc = v0[i] + (val - v0[i]).clamp(-cfg["clip"], cfg["clip"])
             vf = torch.max((val - ret[i]) ** 2, (vc - ret[i]) ** 2).mean()
             loss = pg + 0.5 * vf - cfg["entropy"] * dist.entropy().sum(1).mean()
+            demo = env.bank.sample_demos(1024) if cfg.get("imitate") else None
+            if demo:  # turns not mastered yet: also imitate the finger motions that once completed them
+                loss = loss - cfg["imitate"] * net.dist(demo[0]).log_prob(demo[1]).sum(1).mean()
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
