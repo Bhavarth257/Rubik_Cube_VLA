@@ -199,8 +199,11 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
 - **Wrong guess:** that exploration noise kept those turns below the 60% needed to move practice earlier. Removing the
   noise changed almost nothing. The policy fails the harder part: 11-26% from 20-24 steps before the end, while
   replaying the recorded motions from 20 steps works 37-55% of the time.
-- **Attempt 6 (current):** use the recorded finger motions too, not only their start states: an imitation loss for
+- **Attempt 6:** use the recorded finger motions too, not only their start states: an imitation loss for
   turns that are not mastered yet (`configs/ppo_g_imitate.yaml`). The threshold is now 50%.
+  After 12 minutes the Gate 2 test fell from 64% to 60%: U 66% to 45%, R' 98% to 87%, D' 19% to 7%; L and R still 0%,
+  U' 2%. The imitation pulled the shared network away from turns that worked.
+- **Attempt 7 (current):** back to the 64% policy with ten times weaker imitation (`configs/ppo_h_imitate_light.yaml`).
 - **Status: Open** until Gate 2 (80% per move, scored on CPU).
 
 ### 25. Python cube rules took half of the CPU simulation time

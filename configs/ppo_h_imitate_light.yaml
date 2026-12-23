@@ -1,0 +1,25 @@
+# Phase 2 stage (h): as (g), from the same 64% policy, with ten times weaker imitation.
+# (g) scored 60% after 12 minutes: U, R' and B' got worse and L, R, U' and D' did not improve.
+name: h_imitate_light
+goals: ["all"]
+env: {weld: false, lift: 0}
+num_envs: 2048
+horizon: 16
+epochs: 4
+minibatches: 4
+gamma: 0.98
+lam: 0.95
+clip: 0.2
+entropy: 0.001
+lr: 0.0005
+target_kl: 0.015
+hidden: [512, 256, 128]
+init_std: 0.75
+minutes: 100
+resume: runs/phase2/f_free_bank80_s0/stopped.pt
+adopt: 0.1  # share of worlds where the goal becomes the face a finger started to turn
+bank: 0.5  # share of worlds that start shortly before a turn completed by random motion (backwards curriculum)
+bank_steps: 1200  # most control steps of random motion used to find those turns (about 8 minutes)
+bank_passes: 8  # replays with small variations, to multiply the rare turns
+bank_file: runs/phase2/bank_all_80.pt  # reused if it exists; delete it after changing the physics
+imitate: 0.01  # weight of the imitation loss
