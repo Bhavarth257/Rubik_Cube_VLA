@@ -1,6 +1,6 @@
 # Rubik's Cube Solving with a Shadow Hand: VLA Model Comparison in MuJoCo
 
-Handoff plan for Claude Code. Work phase by phase. Stop at every GATE, report the numbers, and wait for a go-ahead before continuing.
+Project plan. Work phase by phase. Stop at every GATE, report the numbers, and wait for a go-ahead before continuing.
 
 ## 1. Goal
 
@@ -176,7 +176,7 @@ Also report, per model and depth: mean distance-to-solved reduction, fraction of
 
 Deliverables: `RESULTS.md` with the success-vs-depth table and plot, the failure-label breakdown per model, VRAM and latency table, and a short honest list of anything that did not work.
 
-## 7. Working rules for Claude Code
+## 7. Working rules
 
 - Follow the phase order. Never start Phase 4 before Gate 3.
 - At each gate, post a short report: what ran, the numbers, what surprised you, and the proposed next step. Then wait.
