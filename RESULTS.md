@@ -92,6 +92,8 @@ If ROS is sourced in the shell, `unset PYTHONPATH` first.
 | How it was found | cross-entropy search (70 s), not hand-written; it replays one motion from one start pose |
 | Camera frames at 224x224 | all six colours readable |
 | CPU, full environment, 12 processes | 2,741 control steps/s |
+| CPU, cube rules in Python vs C++, 1 process, GPU training running | 469 vs 957 control steps/s |
+| CPU, cube rules in Python vs C++, 8 processes, GPU training running | 2,270 vs 4,786 control steps/s |
 | GPU (MuJoCo Warp), raw physics without the split rule, 4096 worlds | 6,887 control steps/s, 2.5 GB of GPU memory left; first start compiles for ~200 s |
 | MJX | not benchmarked: Warp ships with MuJoCo and avoids a multi-GB JAX install |
 

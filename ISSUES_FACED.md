@@ -31,6 +31,7 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
 | 22 | 2 | Policy learned to never touch the cube | Solved |
 | 23 | 2 | Held cube: only the front face could be learned | Solved (curriculum change) |
 | 24 | 2 | Free cube, all 12 turns: learning collapsed | Open (fix being tested) |
+| 25 | 2 | Python cube rules took half of the CPU simulation time | Solved (moved to C++) |
 
 ---
 
@@ -175,3 +176,13 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
   only in the other half. Reached 5% at 2 minutes where earlier runs had 0%. Paused once for Isaac Sim, then
   resumed from the saved policy (`configs/ppo_d_free_all_resumed.yaml`).
 - **Status: Open** until Gate 2 (80% per move, scored on CPU).
+
+### 25. Python cube rules took half of the CPU simulation time
+- **Problem:** the split/snap rules run after every physics step (25 per control step), so the Python overhead was
+  about as large as the physics itself.
+- **Approach:** moved the rules to `envs/cube_rules.cpp`, called through ctypes; the 25-step loop also runs in C++.
+  It is compiled with g++ on first use. The facelet tables still come from Python, so they exist only once.
+- **Check:** old and new rules side by side for 101,100 physics steps (random finger motion plus the recorded
+  finger turn; 104 splits, 73 completed turns): identical positions, states and splits. All 50 tests pass.
+- **Result:** about 2x faster (469 to 957 control steps/s with 1 process, 2,270 to 4,786 with 8). This helps
+  scoring, recording and the viewer. GPU training has its own batched version of the rules and is unchanged.

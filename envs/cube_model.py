@@ -7,7 +7,12 @@ breakaway torque, the box splits into that layer (on a hinge) and the remaining 
 rest near a quarter turn it snaps, the facelet state is permuted and the cube is one box again. So only one layer can
 turn at a time, as on a real cube. Splitting only rewrites model fields that MuJoCo Warp can vary per world.
 """
+import ctypes
+import hashlib
+import os
+import subprocess
 from functools import lru_cache
+from pathlib import Path
 
 import kociemba
 import mujoco
@@ -164,29 +169,79 @@ def add_cube(spec, cfg, pos, quat=(1, 0, 0, 0)):
     spec.option.disableflags |= mujoco.mjtDisableBit.mjDSBL_MIDPHASE
 
 
+# ---------------------------------------------------------------- rules (cube_rules.cpp)
+class _Rules(ctypes.Structure):
+    """Same fields, same order as `struct Rules` in cube_rules.cpp."""
+    _I, _D = ctypes.c_int, ctypes.c_double
+    _fields_ = [("body", _I), ("core", _I), ("slab", _I * 6), ("qadr", _I * 6), ("vadr", _I * 6), ("sticker", _I * 54),
+                ("slab_sticker", _I * 21 * 6), ("in_layer", _I * 21 * 6), ("quarter", _I * 54 * 6),
+                ("normal", _D * 3 * 6), ("color", _D * 3 * 6), ("parked", _D * 3),
+                ("half", _D), ("layer", _D), ("breakaway", _D), ("breakaway_s", _D), ("snap_angle", _D),
+                ("snap_speed", _D), ("rejoin_s", _D),
+                ("active", _I), ("pushed", _I), ("quiet", _I), ("turned", _I), ("state", ctypes.c_uint8 * 54)]
+
+
+@lru_cache(maxsize=1)
+def _library():
+    """Compile cube_rules.cpp if this exact source has not been built for this MuJoCo yet, then load it."""
+    src = Path(__file__).with_name("cube_rules.cpp")
+    key = hashlib.sha256(src.read_bytes() + mujoco.__version__.encode()).hexdigest()[:12]
+    out = src.with_name("build") / f"cube_rules_{key}.so"
+    if not out.exists():
+        root = Path(mujoco.__file__).parent
+        lib = next(root.glob("libmujoco.so.*"))
+        out.parent.mkdir(exist_ok=True)
+        tmp = out.with_suffix(f".{os.getpid()}")  # several processes may build at once
+        subprocess.run(["g++", "-O2", "-std=c++17", "-Wall", "-shared", "-fPIC", f"-I{root / 'include'}", str(src),
+                        str(lib), f"-Wl,-rpath,{root}", "-o", str(tmp)], check=True)
+        os.replace(tmp, out)
+    so, ptr = ctypes.CDLL(str(out)), ctypes.c_void_p
+    for name, args in {"join": [ptr] * 3, "split": [ptr] * 3 + [ctypes.c_int], "layer_torque": [ptr] * 4,
+                       "update": [ptr] * 3, "step": [ptr] * 3 + [ctypes.c_int, ptr]}.items():
+        getattr(so, f"rules_{name}").argtypes = args
+    assert so.rules_size() == ctypes.sizeof(_Rules), "struct Rules and _Rules differ"
+    return so
+
+
 class Cube:
-    """Runs the split/snap rules on one CPU MuJoCo model. Call `update` after every mj_step."""
+    """Runs the split/snap rules on one CPU MuJoCo model. Call `step`, or `update` after every mj_step."""
 
     def __init__(self, model, cfg):
-        self.m, self.cfg = model, cfg
-        self.h, self.layer = cfg["edge"] / 2, cfg["edge"] / 6
-        self.body = model.body("cube").id
-        self.core = model.geom("cube_core").id
+        self.m, self._so = model, _library()
         self.slab = np.array([model.geom(f"slab_{f}").id for f in FACES])
         self.qadr = np.array([model.joint(f"slab_{f}").qposadr[0] for f in FACES])
         self.vadr = np.array([model.joint(f"slab_{f}").dofadr[0] for f in FACES])
         self.sticker = np.array([model.geom(f"sticker_{i}").id for i in range(54)])
-        self.slab_sticker = [np.array([model.geom(f"slab_{f}_{i}").id for i in np.flatnonzero(IN_LAYER[k])])
+        in_layer = [np.flatnonzero(row) for row in IN_LAYER]
+        self.slab_sticker = [np.array([model.geom(f"slab_{f}_{i}").id for i in in_layer[k]])
                              for k, f in enumerate(FACES)]
-        model.geom_sameframe[[self.core, *self.slab]] = 0  # else MuJoCo ignores run-time geom_pos
-        self._wrench = np.zeros(6)
+        r = self._r = _Rules(body=model.body("cube").id, core=model.geom("cube_core").id,
+                             half=cfg["edge"] / 2, layer=cfg["edge"] / 6, snap_angle=np.radians(cfg["snap_deg"]),
+                             **{k: cfg[k] for k in ("breakaway", "breakaway_s", "snap_speed", "rejoin_s")})
+        for name, value in {"slab": self.slab, "qadr": self.qadr, "vadr": self.vadr, "sticker": self.sticker,
+                            "slab_sticker": self.slab_sticker, "in_layer": in_layer, "quarter": QUARTER,
+                            "normal": NORMALS, "color": COLORS, "parked": PARKED}.items():
+            np.ctypeslib.as_array(getattr(r, name))[:] = value
+        model.geom_sameframe[[r.core, *self.slab]] = 0  # else MuJoCo ignores run-time geom_pos
         self.reset(None)
 
+    def _call(self, name, data, *args):
+        return getattr(self._so, f"rules_{name}")(ctypes.byref(self._r), self.m._address,
+                                                  None if data is None else data._address, *args)
+
     def reset(self, data, state=SOLVED):
-        self.state = np.array(state, np.uint8)
-        self.active = None
+        np.ctypeslib.as_array(self._r.state)[:] = state
         self.moves = []  # completed (face, signed clockwise quarters)
         self._join(data)
+
+    @property
+    def state(self):
+        return np.array(self._r.state, np.uint8)
+
+    @property
+    def active(self):
+        """Index of the turning face, None if aligned."""
+        return None if self._r.active < 0 else self._r.active
 
     @property
     def solved(self):
@@ -197,79 +252,32 @@ class Cube:
         return 0.0 if self.active is None else -np.degrees(data.qpos[self.qadr[self.active]])
 
     def _join(self, data):
-        m = self.m
-        m.geom_pos[self.core], m.geom_size[self.core] = 0, self.h
-        m.geom_pos[self.slab] = PARKED
-        m.geom_rgba[self.slab, 3] = 0
-        m.geom_rgba[np.concatenate(self.slab_sticker), 3] = 0
-        m.geom_rgba[self.sticker, :3], m.geom_rgba[self.sticker, 3] = COLORS[self.state], 1
-        m.qpos_spring[self.qadr] = 0
-        self.active, self.pushed = None, 0
-        if data is not None:
-            data.qpos[self.qadr] = 0
-            data.qvel[self.vadr] = 0
+        self._call("join", data)
 
     def _split(self, data, k):
-        m, n = self.m, NORMALS[k]
-        self._join(data)
-        self.active, self.quiet = k, 0
-        m.geom_pos[self.core] = -self.layer * n
-        m.geom_size[self.core] = np.where(n != 0, 2 * self.layer, self.h)
-        m.geom_pos[self.slab[k]] = 2 * self.layer * n
-        m.geom_rgba[self.slab[k], 3] = 1
-        m.geom_rgba[self.sticker[IN_LAYER[k]], 3] = 0
-        m.geom_rgba[self.slab_sticker[k], :3] = COLORS[self.state[IN_LAYER[k]]]
-        m.geom_rgba[self.slab_sticker[k], 3] = 1
+        self._call("split", data, int(k))
 
     def layer_torque(self, data):
         """Contact torque on each of the six layers about its own face axis (Nm)."""
         out = np.zeros(6)
-        if data.ncon == 0:
-            return out
-        con = data.contact
-        pairs, moving = con.geom, -1 if self.active is None else self.slab[self.active]
-        first, second = pairs[:, 0], pairs[:, 1]
-        idx = np.flatnonzero((first == self.core) | (second == self.core) | (first == moving) | (second == moving))
-        if idx.size == 0:
-            return out
-        force = np.zeros((idx.size, 3))
-        for row, c in enumerate(idx):
-            mujoco.mj_contactForce(self.m, data, c, self._wrench)  # zero for inactive contacts
-            force[row] = self._wrench[:3]
-        on_second = (second[idx] == self.core) | (second[idx] == moving)
-        rot = data.xmat[self.body].reshape(3, 3)
-        force = np.einsum("cij,ci->cj", con.frame[idx].reshape(-1, 3, 3), force) @ rot
-        force[~on_second] *= -1
-        arm = (con.pos[idx] - data.xpos[self.body]) @ rot
-        a, f = arm.T, force.T
-        torque = np.stack([a[1] * f[2] - a[2] * f[1], a[2] * f[0] - a[0] * f[2], a[0] * f[1] - a[1] * f[0]], 1)
-        if self.active is None:
-            return ((arm @ NORMALS.T > self.layer) * (torque @ NORMALS.T)).sum(0)
-        out[self.active] = (torque[np.where(on_second, second[idx], first[idx]) == moving] @ NORMALS[self.active]).sum()
+        self._call("layer_torque", data, out.ctypes.data)
         return out
+
+    def _finish(self, face):
+        if face < 0:
+            return None
+        self.moves.append((FACES[face], self._r.turned))
+        return self.moves[-1]
 
     def update(self, data):
         """Apply the split and snap rules. Returns (face, clockwise quarters) when a turn completes, else None."""
-        if self.active is None:
-            torque = np.abs(self.layer_torque(data))
-            self.pushed = self.pushed + 1 if torque.max() > self.cfg["breakaway"] else 0
-            if self.pushed * self.m.opt.timestep >= self.cfg["breakaway_s"]:  # a tap is not enough
-                self._split(data, int(torque.argmax()))
-            return None
-        k = self.active
-        q, v = data.qpos[self.qadr[k]], data.qvel[self.vadr[k]]
-        quarters = round(q / (np.pi / 2))
-        self.m.qpos_spring[self.qadr[k]] = quarters * np.pi / 2
-        if abs(q - quarters * np.pi / 2) > np.radians(self.cfg["snap_deg"]) or abs(v) > self.cfg["snap_speed"]:
-            self.quiet = 0
-            return None
-        if quarters == 0:  # not turned: rejoin only once the push has been over for a while
-            pushed = abs(self.layer_torque(data)[k]) > 0.1 * self.cfg["breakaway"]
-            self.quiet = 0 if pushed else self.quiet + 1
-            if self.quiet * self.m.opt.timestep > self.cfg["rejoin_s"]:
-                self._join(data)
-            return None
-        self.state = turn(self.state, k, -quarters)
-        self._join(data)
-        self.moves.append((FACES[k], -quarters))
-        return self.moves[-1]
+        return self._finish(self._call("update", data))
+
+    def step(self, data, n):
+        """`n` physics steps, each followed by `update`. Returns the turns that completed."""
+        turned, face = [], ctypes.c_int()
+        while n > 0:
+            n -= self._call("step", data, n, ctypes.byref(face))
+            if face.value >= 0:
+                turned.append(self._finish(face.value))
+        return turned

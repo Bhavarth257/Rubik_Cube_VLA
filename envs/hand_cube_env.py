@@ -116,12 +116,7 @@ class HandCubeEnv(gym.Env):
 
     def step(self, action):
         self.data.ctrl[:] = self.ctrl(action)
-        turned = []
-        for _ in range(self.substeps):
-            mujoco.mj_step(self.model, self.data)
-            move = self.cube.update(self.data)
-            if move:
-                turned.append(move)
+        turned = self.cube.step(self.data, self.substeps)
         solved, dropped = self.cube.solved, self.dropped()
         info = {"turned": turned, "angle": self.cube.angle(self.data), "solved": solved, "dropped": dropped,
                 "active": None if self.cube.active is None else FACES[self.cube.active]}
