@@ -8,7 +8,7 @@ export UV_HTTP_TIMEOUT=300
 uv pip install --python .venv/bin/python "$@" \
   --index https://pypi.nvidia.com --index https://download.pytorch.org/whl/cu130 \
   --index-strategy unsafe-best-match \
-  "torch==2.11.0+cu130" "torchvision==0.26.0+cu130" "lerobot[smolvla,peft]==0.7.1" \
+  "torch==2.11.0+cu130" "torchvision==0.26.0+cu130" "lerobot[smolvla,peft,dataset,training]==0.7.1" \
   "mujoco==4.2.0" "mujoco-warp==4.2.0" bitsandbytes gymnasium kociemba pyopengl \
   pytest imageio imageio-ffmpeg pyyaml
 if [ ! -d third_party/mujoco_menagerie ]; then  # Shadow Hand model

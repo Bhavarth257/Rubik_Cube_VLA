@@ -1,0 +1,9 @@
+# Phase 3, scramble depth 1. ASSISTED task: the simulator puts the cube back neatly after every turn.
+name: rubik_d1_train
+depth: 1
+solves: 3000          # starting size from PLAN.md
+policy: runs/phase2/i_in_a_row_s0/paused.pt  # 84% on the single-turn test
+avoid: ["R", "L"]     # done as three opposite turns
+push_share: 0.5       # share of turns in which the fingers are pushed off course
+push_size: 0.6        # size of a push, in units of the expert's largest action
+workers: 8
