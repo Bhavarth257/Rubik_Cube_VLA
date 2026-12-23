@@ -18,67 +18,57 @@ import numpy as np
 import torch
 
 from envs.cube_model import FACES, scramble, solve
-from envs.turn_task import ACTION_SCALE
+from envs.turn_task import RENAMED
 from expert.cpu_task import CpuTurnTask
 from expert.eval_expert import wilson
 from expert.policy import load_policy
 
-OPEN_STEPS = 12  # control steps to open the hand between turns (0.6 s)
 STEPS_PER_MOVE = 600  # time limit from PLAN.md section 6: control steps per scramble move
 
 
-def plan(state, avoid):
-    """Quarter turns (face, direction) to the solved state. A direction in `avoid` becomes opposite turns (R = R' R' R')."""
+def plan(state):
+    """The solution as [face, clockwise quarters 1 to 3]."""
     out = []
     for face, group in groupby(solve(state)[0], key=lambda mv: mv[0]):
-        turns = sum(-1 if mv.endswith("'") else 1 for mv in group) % 4
-        cw, ccw = turns + 10 * (face in avoid), (4 - turns) % 4 + 10 * (face + "'" in avoid)
-        out += [(FACES.index(face), 1)] * turns if turns and cw <= ccw else [(FACES.index(face), -1)] * ((4 - turns) % 4)
+        quarters = sum(-1 if mv.endswith("'") else 1 for mv in group) % 4
+        if quarters:
+            out.append([FACES.index(face), quarters])
     return out
 
 
-def open_hand(task, on_step, steps=OPEN_STEPS):
-    """Move the fingers back to the open start pose. Returns (turns that happened by accident, dropped)."""
-    turned, dropped = [], False
-    for _ in range(steps):
-        on_step("opening the hand")
-        task.target = task.target + (task.neutral - task.target).clamp(-ACTION_SCALE, ACTION_SCALE)
-        *_, info = task.env.step(task.target[0].numpy())
-        turned, dropped = turned + info["turned"], dropped or info["dropped"]
-    return turned, dropped
+def direction(task, face, quarters, avoid):
+    """Turn clockwise or the other way (R = R' R' R')? The shorter way, unless the hand is bad at it in this pose."""
+    task.set_goal(face, 1)
+    name = FACES[RENAMED[task.symmetry[0], face]]
+    return 1 if quarters + 10 * (name in avoid) <= 4 - quarters + 10 * (name + "'" in avoid) else -1
 
 
-def episode(task, net, depth, rng, avoid, on_step=lambda text: None, reopen=True):
+def episode(task, net, depth, rng, avoid, on_step=lambda text: None):
     """Returns (outcome, control steps, results of the single turns)."""
     task.reset(rng, scramble(depth, rng))
     cube, tally, steps, todo = task.env.cube, Counter(), 0, []
     while not cube.solved:
         if not todo:
-            todo = plan(cube.state, avoid)
-            if not todo:  # already solved, only a layer is still loose
-                todo = [(cube.active, 1)]
-        face, sign = todo[0]
+            todo = plan(cube.state) or [[cube.active, 1]]  # already solved, but a layer is still loose
+        face, quarters = todo[0]
+        sign = direction(task, face, quarters, avoid)
         task.set_goal(face, sign)
         result = None
         while result is None:
             if steps >= STEPS_PER_MOVE * depth:
                 return "out of time", steps, tally
-            on_step(f"{FACES[face]}{'' if sign == 1 else chr(39)}   {len(todo)} turns left")
+            on_step(f"{FACES[face]}{'' if sign == 1 else chr(39)}   {len(todo)} faces left")
             with torch.no_grad():
                 result = task.step(net.act(task.observe()))
             steps += 1
         tally[result] += 1
         if result == "dropped":
             return "dropped", steps, tally
-        todo = todo[1:] if result == "success" else []  # anything unexpected: plan again from the real state
-        if reopen and not cube.solved:
-            turned, dropped = open_hand(task, on_step)
-            steps += OPEN_STEPS
-            if dropped:
-                return "dropped", steps, tally
-            if turned:
-                tally["turned while opening"] += len(turned)
-                todo = []
+        if result == "success":
+            todo[0][1] = (quarters - sign) % 4
+            todo = todo if todo[0][1] else todo[1:]
+        else:  # plan again from the real state
+            todo = []
     return "solved", steps, tally
 
 

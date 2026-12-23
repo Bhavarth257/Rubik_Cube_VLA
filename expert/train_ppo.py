@@ -31,7 +31,8 @@ out.mkdir(parents=True, exist_ok=True)
 
 torch.manual_seed(a.seed)
 env = WarpCubeEnv(env_cfg, cfg["num_envs"], parse_goals(cfg["goals"]), seed=a.seed,
-                  adopt=cfg.get("adopt", 0.0), bank=cfg.get("bank", 0.0))
+                  adopt=cfg.get("adopt", 0.0), bank=cfg.get("bank", 0.0),
+                  go_on=cfg.get("go_on", 0.7), neat=cfg.get("neat", 0.0))
 fair = ~env.adopts & ~env.banked  # success rates count only normal starts whose goal is never changed
 resumed = torch.load(ROOT / cfg["resume"], weights_only=True) if cfg["resume"] else {}
 if cfg.get("bank"):
@@ -61,6 +62,8 @@ T, N, lr = cfg["horizon"], cfg["num_envs"], cfg["lr"]
 O, A = torch.zeros(T, N, N_OBS, device="cuda"), torch.zeros(T, N, N_ACT, device="cuda")
 LP, R, V, D = (torch.zeros(T, N, device="cuda") for _ in range(4))
 obs, start, it, best = env.observe(), time.time(), 0, -1.0
+in_a_row = torch.zeros(3, 2, device="cuda")  # [successes, attempts] of the first, second and later turns; tidiness
+tidy = torch.zeros(2, device="cuda")
 per_goal = torch.zeros(12, 2, device="cuda")  # decayed [successes, attempts] per quarter turn
 stats = {k: 0 for k in ("success", "wrong", "dropped", "bad", "timeout")}
 window, log = [], open(out / "log.jsonl", "w")
@@ -88,7 +91,10 @@ while time.time() - start < 60 * cfg["minutes"]:
             for k in counts:
                 counts[k] += (info[k] & fair).sum()
             g, ended = 2 * info["goal"][:, 0] + (info["goal"][:, 1] < 0), ((terminal | timeout) & fair).float()
-            per_goal.index_add_(0, g, torch.stack([(info["success"] & fair).float(), ended], 1))
+            result = torch.stack([(info["success"] & fair).float(), ended], 1)
+            per_goal.index_add_(0, g, result)
+            in_a_row.index_add_(0, info["turns_done"].clamp(max=2), result)
+            tidy += torch.stack([(info["tidy"] * info["success"] * fair).sum(), (info["success"] & fair).sum()])
         adv, last, nxt = torch.zeros_like(R), 0, net.value(obs)
         for t in reversed(range(T)):
             delta = R[t] + cfg["gamma"] * nxt * (1 - D[t]) - V[t]
@@ -137,6 +143,9 @@ while time.time() - start < 60 * cfg["minutes"]:
     if it % 10 == 0:
         names = [f + d for f in "URFDLB" for d in ("", "'")]
         row["per_goal"] = {n: round(float(k / c), 2) for n, (k, c) in zip(names, per_goal) if c > 0}
+        row["in_a_row"] = [round(float(k / c.clamp(min=1)), 2) for k, c in in_a_row]
+        row["tidy"] = round(float(tidy[0] / tidy[1].clamp(min=1)), 2)
+        in_a_row.zero_(), tidy.zero_()
         if env.bank:
             row["back"] = [int(b) for b in env.bank.back]
         per_goal.zero_()

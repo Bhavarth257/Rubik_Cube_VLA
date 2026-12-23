@@ -1,10 +1,11 @@
 """The turning task in CPU MuJoCo, one world: used by the live window and the final scoring."""
+import mujoco
 import numpy as np
 import torch
 
 from envs.cube_model import FACES
 from envs.hand_cube_env import HandCubeEnv
-from envs.turn_task import MAX_STEPS, TIPS, next_target, observe
+from envs.turn_task import MAX_STEPS, TIPS, nearest_symmetry, next_target, observe
 
 
 class CpuTurnTask:
@@ -22,21 +23,26 @@ class CpuTurnTask:
         self.target[:, 2:] += torch.tensor(0.35 * rng.random() * rng.uniform(-1, 1, 18), dtype=torch.float32)
         self.target.clamp_(-1, 1)
         self.env.data.ctrl[:] = self.env.ctrl(self.target[0].numpy())
+        self.start = self.cube_mat()[0]
+
+    def cube_mat(self):
+        mujoco.mj_kinematics(self.env.model, self.env.data)
+        return torch.tensor(self.env.data.xmat[self.cube].reshape(1, 3, 3), dtype=torch.float32)
 
     def set_goal(self, face, direction):
         self.goal, self.steps = torch.tensor([[face, direction]]), 0
+        self.symmetry, self.tilt = nearest_symmetry(self.cube_mat(), self.start)
 
     def observe(self):
-        import mujoco
         env, d = self.env, self.env.data
-        mujoco.mj_kinematics(env.model, d)
+        mat = self.cube_mat()
         t = lambda x: torch.tensor(np.asarray(x), dtype=torch.float32)[None]
         k = env.cube.active
         speed = 0.0 if k is None else -d.qvel[env.cube.vadr[k]]
         return observe(t(d.qpos[env.hand_q]), t(d.qvel[env.hand_v]), t(d.xpos[self.cube]),
-                       t(d.xmat[self.cube].reshape(3, 3)), t(d.xpos[self.palm]), t(d.xpos[self.tips]),
+                       mat, t(d.xpos[self.palm]), t(d.xpos[self.tips]),
                        torch.tensor([-1 if k is None else k]), t(np.radians(env.cube.angle(d))), t(speed),
-                       self.goal, self.target)
+                       self.goal, self.target, self.symmetry)
 
     def step(self, action):
         """Returns None while running, else 'success', 'wrong', 'dropped' or 'timeout'."""

@@ -7,7 +7,7 @@ import warp as wp
 
 from envs.cube_model import FACES, NORMALS, PARKED
 from envs.hand_cube_env import build_model
-from envs.turn_task import ACTION_SCALE, MAX_STEPS, TIPS, next_target, observe
+from envs.turn_task import ACTION_SCALE, MAX_STEPS, TIPS, nearest_symmetry, next_target, observe
 
 
 def quat_to_mat(q):
@@ -18,13 +18,13 @@ def quat_to_mat(q):
 
 
 class WarpCubeEnv:
-    def __init__(self, cfg, n, goals, seed=0, randomize=True, adopt=0.0, bank=0.0, solver_iterations=30, contacts_per_world=48):
+    def __init__(self, cfg, n, goals, seed=0, randomize=True, adopt=0.0, bank=0.0, go_on=0.7, neat=0.0, solver_iterations=30, contacts_per_world=48):
         wp.config.quiet = True
         wp.init()
         wp.set_stream(wp.stream_from_torch(torch.cuda.current_stream()))
         self.cfg, self.c, self.n, self.goals = cfg, cfg["cube"], n, goals.cuda()
         self.rng = torch.Generator("cuda").manual_seed(seed)
-        self.randomize = randomize
+        self.randomize, self.go_on, self.neat = randomize, go_on, neat
         # In this share of worlds the goal becomes whichever face a finger has started to turn (training aid only).
         self.adopts = torch.arange(n, device="cuda") < adopt * n
         # The last share of worlds starts attempts shortly before a turn that random motion once completed (see `Bank`).
@@ -70,6 +70,7 @@ class WarpCubeEnv:
         self.low, self.high = cu(mjm.actuator_ctrlrange).T
         self.neutral = (2 * (0 - self.low) / (self.high - self.low) - 1)[None].repeat(n, 1)
         self.q0, self.parked = cu(mjd.qpos), cu(PARKED)
+        self.start_mat, self.start_pos = cu(mjd.xmat[self.body].reshape(3, 3)), cu(mjd.xpos[self.body])
         self.h, self.layer = self.c["edge"] / 2, self.c["edge"] / 6
         self.dt, self.substeps = cfg["timestep"], round(1 / cfg["control_hz"] / cfg["timestep"])
 
@@ -79,6 +80,7 @@ class WarpCubeEnv:
         self.breakaway = z(torch.float32) + self.c["breakaway"]
         self.best_push, self.best_reach = z(torch.float32), z(torch.float32) + 1
         self.goal = torch.zeros(n, 2, dtype=torch.long, device="cuda")
+        self.symmetry, self.turns_done = z(torch.long), z(torch.long)  # turns_done: earlier turns without a reset
         self.target = self.neutral.clone()
         self.reset(torch.ones(n, dtype=torch.bool, device="cuda"))
 
@@ -94,6 +96,7 @@ class WarpCubeEnv:
 
     def reset(self, mask):
         self.new_goal(mask)
+        self.symmetry[mask], self.turns_done[mask] = 0, 0
         w = mask.nonzero()[:, 0]
         if not len(w):
             return
@@ -213,7 +216,7 @@ class WarpCubeEnv:
         angle, speed = self.angle()
         return observe(self.qpos[:, self.hq], self.qvel[:, self.hv], self.xpos[:, self.body],
                        quat_to_mat(self.xquat[:, self.body]), self.xpos[:, self.palm], self.xpos[:, self.tips],
-                       self.active, angle, speed, self.goal, self.target)
+                       self.active, angle, speed, self.goal, self.target, self.symmetry)
 
     def simulate(self, target):
         """One control step with absolute normalised targets. Returns turned quarters per face [world, 6]."""
@@ -254,11 +257,15 @@ class WarpCubeEnv:
         v = self.qvel[:, self.hv].clamp(-20, 20)
         reward = (6 * (after - before) / (torch.pi / 2) + 8 * success - 0.1 * wrong - 3 * dropped + hint
                   - 0.1 * off_angle - 0.0002 * action.clamp(-1, 1).square().sum(1) - 0.00001 * v.square().sum(1) - 0.005)
-        reward = torch.where(bad, -3.0, reward)
+        symmetry, tilt = nearest_symmetry(quat_to_mat(self.xquat[:, self.body]), self.start_mat)
+        shift = (self.xpos[:, self.body] - self.start_pos).norm(dim=1)
+        tidy = torch.exp(-(tilt / 0.35).square() - (shift / 0.015).square())  # 1: the cube lies as at the start
+        reward = torch.where(bad, -3.0, reward + self.neat * tidy * success)
         terminal = success | wrong | dropped | bad
         timeout = ~terminal & (self.steps >= MAX_STEPS)
         info = {"success": success, "wrong": wrong, "dropped": dropped, "bad": bad, "timeout": timeout,
-                "goal": self.goal.clone(), "steps": self.steps.clone()}
+                "goal": self.goal.clone(), "steps": self.steps.clone(), "turns_done": self.turns_done.clone(),
+                "tidy": tidy}
         # After a success usually keep going from this hand pose with a new goal, as in a real solve.
         angle, way = self.angle()[0], torch.sign(self.angle()[0]).long()
         k = self.active.clamp(min=0)
@@ -266,11 +273,13 @@ class WarpCubeEnv:
                   & ((k != face) | (way != sign)) & self.allowed[k, way])
         self.goal = torch.where(switch[:, None], torch.stack([k, way], 1), self.goal)
         self.best_push[switch], self.best_reach[switch] = 1, 0
-        full = (terminal & ~success) | timeout | (success & (self.banked | (self.rand(self.n) < 0.3)))
+        full = (terminal & ~success) | timeout | (success & (self.banked | (self.rand(self.n) > self.go_on)))
         if self.bank is not None:
             self.bank.score(self, terminal | timeout, success)
         self.last_obs = self.observe() if timeout.any() else None
         self.new_goal(success & ~full)
+        self.symmetry = torch.where(success & ~full, symmetry, self.symmetry)
+        self.turns_done += success & ~full
         self.reset(full)
         return self.observe(), reward, terminal, timeout, info
 

@@ -246,5 +246,9 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
 - **Tried:** opening the hand between turns. No real change, because the cube stays where it is.
 - **Correction:** part of the gap between training numbers and the Gate 2 test (issue 24) probably comes from this too:
   after most successes training continues from the same pose.
-- **Next:** start practice from the poses that turns leave behind, reward finishing a turn with the cube straight, and
-  score turns in a row besides single turns.
+- **Rolled cube = fresh cube:** a cube looks the same from 24 orientations. Measured to the nearest one, the cube is off
+  by only 17 degrees after a turn, not 54. Showing the policy that orientation, with the faces renamed, raised the
+  second turn from 21% to 35% without training. Opening the hand between turns often dropped the cube, so it is gone.
+- **Now training** (`configs/ppo_i_in_a_row.yaml`): the renamed view, 85% of successes continue from the same pose, and
+  a turn that leaves the cube neat earns extra. Scoring now includes whole scrambles. Before training: 82%, 7% and 12%
+  of 1-, 2- and 3-move scrambles solved (60 each).
