@@ -42,6 +42,8 @@ if cfg.get("bank"):
     else:
         print("collecting random turns", flush=True)
         bank.collect(env, cfg["bank_steps"])
+        print("found by random motion", bank.count.tolist(), flush=True)
+        bank.amplify(env, cfg.get("bank_passes", 0))
         torch.save((bank.states, bank.count), saved)
     print("bank of random turns per goal", bank.count.tolist(), flush=True)
     if "back" in resumed:

@@ -281,7 +281,7 @@ class Bank:
     Practice on a goal starts at most `back[goal]` steps before the turn completed. The start moves earlier each time
     the policy masters the current one, until it is the normal start of an attempt. Training aid only.
     """
-    LENGTH, PER_GOAL = 40, 128
+    LENGTH, PER_GOAL = MAX_STEPS, 128  # a full attempt: slow turns need the whole run-up
 
     def __init__(self, env, goals, back=3):
         self.goals = goals.cuda()
@@ -310,18 +310,47 @@ class Bank:
             finite = torch.isfinite(env.qpos).all(1) & torch.isfinite(env.qvel).all(1)
             held = env.xpos[:, env.body, 2] >= env.xpos[:, env.palm, 2] - 0.01
             clean = (turned.abs().sum(1) == 1) & finite & held
-            for w in clean.nonzero()[:, 0].tolist():
-                face = int(turned[w].abs().argmax())
-                g = int(self.index[face, turned[w, face]])
-                if g >= 0:
-                    self.states[g, self.count[g] % self.PER_GOAL] = past[w]  # newest last
-                    self.count[g] += 1
+            self._keep(turned, clean, past)
             over = (turned != 0).any(1) | ~finite | ~held | (age >= MAX_STEPS)
             if over.any():
                 env.reset(over)
                 env.observe()
                 aim[over], age[over] = 2 * env.rand(int(over.sum()), 18) - 1, 0
                 past[over] = env.snapshot()[over][:, None]
+
+    def _keep(self, turned, clean, past):
+        for w in clean.nonzero()[:, 0].tolist():
+            face = int(turned[w].abs().argmax())
+            g = int(self.index[face, turned[w, face]])
+            if g >= 0:
+                self.states[g, self.count[g] % self.PER_GOAL] = past[w]  # newest last
+                self.count[g] += 1
+
+    def amplify(self, env, passes, noise=0.1):
+        """More examples of rare turns: replay their finger motions with small offsets, keep what still turns the face."""
+        first, row = env.qpos.shape[1] + env.qvel.shape[1], torch.arange(env.n, device="cuda")
+        for _ in range(passes):
+            rare = (self.count > 0) & (self.count < self.PER_GOAL)
+            if not rare.any():
+                return
+            g = torch.multinomial(rare.float(), env.n, replacement=True, generator=env.rng)
+            source = self.states[g, (env.rand(env.n) * self.count[g]).long()]
+            motion = source[..., first:first + env.target.shape[1]]
+            motion = torch.cat([motion, 2 * motion[:, -1:] - motion[:, -2:-1]], 1)  # the last action was not stored
+            env.reset(torch.ones(env.n, dtype=torch.bool, device="cuda"))
+            env.restore(row, source[:, 0])
+            env.observe()
+            past, live = env.snapshot()[:, None].repeat(1, self.LENGTH, 1), torch.ones_like(row, dtype=torch.bool)
+            offset = noise * (2 * env.rand(env.n, 18) - 1)
+            for t in range(self.LENGTH + 5):
+                past = torch.cat([past[:, 1:], env.snapshot()[:, None]], 1)
+                aim = (motion[:, min(t + 1, self.LENGTH), 2:] + offset).clamp(-1, 1)
+                turned = env.simulate(next_target(env.target, (aim - env.target[:, 2:]) / ACTION_SCALE))
+                live &= torch.isfinite(env.qpos).all(1) & torch.isfinite(env.qvel).all(1)
+                live &= env.xpos[:, env.body, 2] >= env.xpos[:, env.palm, 2] - 0.01
+                wanted = turned[row, self.goals[g, 0]] == self.goals[g, 1]
+                self._keep(turned, live & wanted & (turned.abs().sum(1) == 1), past)
+                live &= ~(turned != 0).any(1)
 
     def start(self, env, mask):
         w = mask.nonzero()[:, 0]

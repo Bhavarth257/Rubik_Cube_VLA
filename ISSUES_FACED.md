@@ -178,7 +178,7 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
   resumed from the saved policy (`configs/ppo_d_free_all_resumed.yaml`).
   Stopped after 16 minutes at 19%: L' 81%, B 74%, R' 39%, F 22%, the other eight turns 0-3%. The adopted goals were
   always the faces the policy already liked to turn, so it never practised the others.
-- **Attempt 4 (current):** backwards curriculum. Random finger motion completes nearly every turn by chance; the
+- **Attempt 4:** backwards curriculum. Random finger motion completes nearly every turn by chance; the
   states just before those turns are saved, and half the worlds start practice there, first 1-3 control steps before
   the end, then earlier as each turn is mastered (`Bank` in `envs/warp_env.py`, `configs/ppo_e_free_bank.yaml`).
   Success is still counted only on normal starts. First check: 76% of these starts finish with no action at all,
@@ -186,6 +186,13 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
   appeared and D' appeared once, so the real run collects for up to 8 minutes.
   After 18 minutes: 25% overall; D rose to 41% from 0-3%; U, U', R, F', L, B' still 0% from normal starts, though
   their practice starts moved from 3 to 13-22 steps before the end. Then the run crashed (issue 26).
+  Resumed for 39 minutes: 39% overall. F', B' and U started working (56%, 61%, 21%), but L, R, U' and D' stayed at 0-3%.
+- **Why those four were stuck:** replaying the saved examples works about as often for L and R as for learned turns, so
+  the examples are good. But these turns are slow (27-33 steps from loose layer to finish, against 16-24 for most
+  learned turns), and only 40 steps were saved: just 15-36% of their examples include the start of the motion
+  (50-75% for the others). They were also rare (8-41 examples).
+- **Attempt 5 (current):** save 80 steps (a full attempt), and multiply rare examples by replaying them with small
+  offsets; one 36-second pass took U' from 8 to 30 examples (`configs/ppo_f_free_bank80.yaml`).
 - **Status: Open** until Gate 2 (80% per move, scored on CPU).
 
 ### 25. Python cube rules took half of the CPU simulation time
