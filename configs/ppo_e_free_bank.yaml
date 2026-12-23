@@ -1,0 +1,22 @@
+# Phase 2 stage (e): free cube, all turns. In (d) only the 4 turns the policy already favoured improved.
+name: e_free_bank
+goals: ["all"]
+env: {weld: false, lift: 0}
+num_envs: 2048
+horizon: 16
+epochs: 4
+minibatches: 4
+gamma: 0.98
+lam: 0.95
+clip: 0.2
+entropy: 0.004
+lr: 0.0005
+target_kl: 0.015
+hidden: [512, 256, 128]
+init_std: 0.8
+minutes: 120
+resume: runs/phase2/d_free_all_resumed_s0/stopped.pt
+adopt: 0.1  # share of worlds where the goal becomes the face a finger started to turn
+bank: 0.5  # share of worlds that start shortly before a turn completed by random motion (backwards curriculum)
+bank_steps: 1200  # most control steps of random motion used to find those turns (about 8 minutes)
+bank_file: runs/phase2/bank_all.pt  # reused if it exists; delete it after changing the physics

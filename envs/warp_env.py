@@ -7,7 +7,7 @@ import warp as wp
 
 from envs.cube_model import FACES, NORMALS, PARKED
 from envs.hand_cube_env import build_model
-from envs.turn_task import MAX_STEPS, TIPS, next_target, observe
+from envs.turn_task import ACTION_SCALE, MAX_STEPS, TIPS, next_target, observe
 
 
 def quat_to_mat(q):
@@ -18,7 +18,7 @@ def quat_to_mat(q):
 
 
 class WarpCubeEnv:
-    def __init__(self, cfg, n, goals, seed=0, randomize=True, adopt=0.0, solver_iterations=30, contacts_per_world=48):
+    def __init__(self, cfg, n, goals, seed=0, randomize=True, adopt=0.0, bank=0.0, solver_iterations=30, contacts_per_world=48):
         wp.config.quiet = True
         wp.init()
         wp.set_stream(wp.stream_from_torch(torch.cuda.current_stream()))
@@ -27,6 +27,9 @@ class WarpCubeEnv:
         self.randomize = randomize
         # In this share of worlds the goal becomes whichever face a finger has started to turn (training aid only).
         self.adopts = torch.arange(n, device="cuda") < adopt * n
+        # The last share of worlds starts attempts shortly before a turn that random motion once completed (see `Bank`).
+        self.banked = torch.arange(n, device="cuda") >= n - bank * n
+        self.bank = None
         self.allowed = torch.zeros(6, 3, dtype=torch.bool, device="cuda")
         self.allowed[self.goals[:, 0], self.goals[:, 1]] = True  # index -1 is the last column
         mjm = self.mjm = build_model(cfg, visuals=False)
@@ -106,6 +109,21 @@ class WarpCubeEnv:
         self.target[w] = target
         self.ctrl[w] = self.low + (target + 1) / 2 * (self.high - self.low)
         self._join(mask)
+        if self.bank is not None:
+            self.bank.start(self, mask & self.banked)
+
+    def snapshot(self):
+        """Everything needed to continue from here: [world, state]."""
+        return torch.cat([self.qpos, self.qvel, self.target, self.active[:, None].float()], 1)
+
+    def restore(self, w, snap):
+        q, v, target, active = snap.split([self.qpos.shape[1], self.qvel.shape[1], self.target.shape[1], 1], 1)
+        mask, face = torch.zeros(self.n, dtype=torch.bool, device="cuda"), torch.zeros(self.n, dtype=torch.long, device="cuda")
+        turning = active[:, 0] >= 0
+        mask[w[turning]], face[w[turning]] = True, active[turning, 0].long()
+        self._split(mask, face)
+        self.qpos[w], self.qvel[w], self.warm[w], self.target[w] = q, v, 0, target
+        self.ctrl[w] = self.low + (target + 1) / 2 * (self.high - self.low)
 
     # ---- the split/snap rules, same as cube_model.Cube
     def _join(self, mask):
@@ -248,8 +266,80 @@ class WarpCubeEnv:
                   & ((k != face) | (way != sign)) & self.allowed[k, way])
         self.goal = torch.where(switch[:, None], torch.stack([k, way], 1), self.goal)
         self.best_push[switch], self.best_reach[switch] = 1, 0
-        full = (terminal & ~success) | timeout | (success & (self.rand(self.n) < 0.3))
+        full = (terminal & ~success) | timeout | (success & (self.banked | (self.rand(self.n) < 0.3)))
+        if self.bank is not None:
+            self.bank.score(self, terminal | timeout, success)
         self.last_obs = self.observe() if timeout.any() else None
         self.new_goal(success & ~full)
         self.reset(full)
         return self.observe(), reward, terminal, timeout, info
+
+
+class Bank:
+    """Start states for a backwards curriculum: turns that random finger motion completed, up to LENGTH steps earlier.
+
+    Practice on a goal starts at most `back[goal]` steps before the turn completed. The start moves earlier each time
+    the policy masters the current one, until it is the normal start of an attempt. Training aid only.
+    """
+    LENGTH, PER_GOAL = 40, 128
+
+    def __init__(self, env, goals, back=3):
+        self.goals = goals.cuda()
+        self.index = torch.full((6, 3), -1, device="cuda")
+        self.index[self.goals[:, 0], self.goals[:, 1]] = torch.arange(len(goals), device="cuda")
+        self.states = torch.zeros(len(goals), self.PER_GOAL, self.LENGTH, env.snapshot().shape[1], device="cuda")
+        self.count = torch.zeros(len(goals), dtype=torch.long, device="cuda")
+        self.back = torch.full((len(goals),), float(back), device="cuda")
+        self.tally = torch.zeros(len(goals), 2, device="cuda")
+
+    def collect(self, env, steps, enough=20):
+        """Random motion that respects the policy's speed limit; keeps the run-up to every clean single turn.
+        Stops after `steps` control steps, or once every goal has `enough` turns."""
+        everyone = torch.ones(env.n, dtype=torch.bool, device="cuda")
+        env.reset(everyone)
+        env.observe()
+        age, past = torch.zeros(env.n, dtype=torch.long, device="cuda"), env.snapshot()[:, None].repeat(1, self.LENGTH, 1)
+        aim = 2 * env.rand(env.n, 18) - 1
+        for _ in range(steps):
+            if self.count.min() >= enough:
+                break
+            past = torch.cat([past[:, 1:], env.snapshot()[:, None]], 1)
+            aim = torch.where(env.rand(env.n, 1) < 0.12, 2 * env.rand(env.n, 18) - 1, aim)
+            turned = env.simulate(next_target(env.target, (aim - env.target[:, 2:]) / ACTION_SCALE))
+            age += 1
+            finite = torch.isfinite(env.qpos).all(1) & torch.isfinite(env.qvel).all(1)
+            held = env.xpos[:, env.body, 2] >= env.xpos[:, env.palm, 2] - 0.01
+            clean = (turned.abs().sum(1) == 1) & finite & held
+            for w in clean.nonzero()[:, 0].tolist():
+                face = int(turned[w].abs().argmax())
+                g = int(self.index[face, turned[w, face]])
+                if g >= 0:
+                    self.states[g, self.count[g] % self.PER_GOAL] = past[w]  # newest last
+                    self.count[g] += 1
+            over = (turned != 0).any(1) | ~finite | ~held | (age >= MAX_STEPS)
+            if over.any():
+                env.reset(over)
+                env.observe()
+                aim[over], age[over] = 2 * env.rand(int(over.sum()), 18) - 1, 0
+                past[over] = env.snapshot()[over][:, None]
+
+    def start(self, env, mask):
+        w = mask.nonzero()[:, 0]
+        have = self.count > 0
+        if not len(w) or not have.any():
+            return
+        # more practice for the goals whose start is still close to the end
+        g = torch.multinomial(have * (1.2 - self.back / self.LENGTH), len(w), replacement=True, generator=env.rng)
+        which = (env.rand(len(w)) * self.count[g].clamp(max=self.PER_GOAL)).long()
+        back = 1 + (env.rand(len(w)) * self.back[g].floor()).long()
+        env.restore(w, self.states[g, which, self.LENGTH - back])
+        env.goal[w] = self.goals[g]
+
+    def score(self, env, ended, success):
+        g = self.index[env.goal[:, 0], env.goal[:, 1]]
+        w = env.banked & ended & (g >= 0)
+        self.tally.index_add_(0, g[w], torch.stack([success[w].float(), torch.ones_like(success[w]).float()], 1))
+        full = self.tally[:, 1] >= 100
+        good = full & (self.tally[:, 0] > 0.6 * self.tally[:, 1])
+        self.back = torch.where(good, self.back + 1, self.back).clamp(max=self.LENGTH)
+        self.tally[full] = 0

@@ -13,7 +13,7 @@ import yaml
 
 from envs.hand_cube_env import load_config
 from envs.turn_task import N_ACT, N_OBS, parse_goals
-from envs.warp_env import WarpCubeEnv
+from envs.warp_env import Bank, WarpCubeEnv
 from expert.policy import ActorCritic
 
 p = argparse.ArgumentParser()
@@ -31,8 +31,20 @@ out.mkdir(parents=True, exist_ok=True)
 
 torch.manual_seed(a.seed)
 env = WarpCubeEnv(env_cfg, cfg["num_envs"], parse_goals(cfg["goals"]), seed=a.seed,
-                  adopt=cfg.get("adopt", 0.0))
-fair = ~env.adopts  # success rates count only worlds whose goal is never changed
+                  adopt=cfg.get("adopt", 0.0), bank=cfg.get("bank", 0.0))
+fair = ~env.adopts & ~env.banked  # success rates count only normal starts whose goal is never changed
+if cfg.get("bank"):
+    bank = Bank(env, parse_goals(cfg["goals"]))
+    saved = ROOT / cfg["bank_file"]
+    if saved.exists():
+        bank.states, bank.count = (x.cuda() for x in torch.load(saved, weights_only=True))
+    else:
+        print("collecting random turns", flush=True)
+        bank.collect(env, cfg["bank_steps"])
+        torch.save((bank.states, bank.count), saved)
+    print("bank of random turns per goal", bank.count.tolist(), flush=True)
+    env.bank = bank
+    env.reset(torch.ones(env.n, dtype=torch.bool, device="cuda"))
 net = ActorCritic(cfg["hidden"], cfg["init_std"]).cuda()
 if cfg["resume"]:
     net.load_state_dict(torch.load(ROOT / cfg["resume"], weights_only=True)["model"])
@@ -113,6 +125,8 @@ while time.time() - start < 60 * cfg["minutes"]:
     if it % 10 == 0:
         names = [f + d for f in "URFDLB" for d in ("", "'")]
         row["per_goal"] = {n: round(float(k / c), 2) for n, (k, c) in zip(names, per_goal) if c > 0}
+        if env.bank:
+            row["back"] = [int(b) for b in env.bank.back]
         per_goal.zero_()
         print(json.dumps(row), flush=True)
 save("latest.pt")
