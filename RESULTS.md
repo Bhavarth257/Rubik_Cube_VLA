@@ -115,7 +115,7 @@ PPO on MuJoCo Warp, 2048 worlds. Attempt-by-attempt history: ISSUES_FACED.md 20 
 | (e) free cube, backwards curriculum | 39% after 18 + 39 minutes, levelled off, stopped |
 | (f) as (e), full-length practice starts | after 16 minutes: **64% on the Gate 2 test** (643 of 1000, 95% interval 61 to 67%); seven turns at 94 to 100%, U 66%, D' 19%, L, R, U' 0% |
 | (g) as (f), plus imitation of the recorded motions | 60% on the Gate 2 test after 12 minutes, worse than (f), stopped |
-| (h) as (g), ten times weaker imitation, from the (f) policy | running |
+| (h) as (g), ten times weaker imitation, from the (f) policy | **78% on the Gate 2 test** after 39 minutes (95% interval 75 to 81%): F, F', L', R', B, D, D' 96 to 100%, U 80%, B' 80%, U' 55%, L 29%, R 7%; paused |
 
 Stage (e), success per turn at the last reading (training worlds with normal starts and exploration noise; NOT the Gate 2 score):
 

@@ -204,6 +204,9 @@ Status: **Solved**, **Worked around** (it works, with a cost or caveat), or **Op
   After 12 minutes the Gate 2 test fell from 64% to 60%: U 66% to 45%, R' 98% to 87%, D' 19% to 7%; L and R still 0%,
   U' 2%. The imitation pulled the shared network away from turns that worked.
 - **Attempt 7 (current):** back to the 64% policy with ten times weaker imitation (`configs/ppo_h_imitate_light.yaml`).
+  Gate 2 test: 68% after 19 minutes, **78% after 39 minutes** (D' 96%, U 80%, U' 55%, L 29%, R 7%; B' down to 80%).
+  Paused there; continue with `configs/ppo_h_imitate_light_resumed.yaml`.
+- **Decision (23 December):** cubes may be solved without turns that do not work, using three opposite turns instead.
 - **Status: Open** until Gate 2 (80% per move, scored on CPU).
 
 ### 25. Python cube rules took half of the CPU simulation time
